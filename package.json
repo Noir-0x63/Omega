@@ -23,7 +23,7 @@
       "build.js"
     ],
     "win": {
-      "target": "portable"
+      "target": "dir"
     }
   },
   "dependencies": {
