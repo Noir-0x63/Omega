@@ -1,11 +1,11 @@
 @echo off
 setlocal
-title TERMINAL - OMEGA IRONCLAD
+title TERMINAL - OMEGA
 cls
 
 echo ====================================================
 echo             TERMINAL - PROTOCOLO OMEGA
-echo              IRONCLAD v3.1 (HARDENED)
+echo              PROTOCOLO OMEGA v1.0
 echo ====================================================
 echo.
 

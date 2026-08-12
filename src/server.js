@@ -580,11 +580,11 @@ module.exports = {
             wss.clients.forEach(ws => ws.close(1001, 'Relay Disabled'));
         }
     },
-    broadcastNuke: () => {
+    broadcastPurge: () => {
         wss.clients.forEach(ws => {
             if (ws.readyState === 1) {
                 try {
-                    const payloadBytes = Buffer.from(JSON.stringify({ type: 'NUKE_EVENT' }), 'utf8');
+                    const payloadBytes = Buffer.from(JSON.stringify({ type: 'PURGE_EVENT' }), 'utf8');
                     const frame = Buffer.alloc(4096);
                     crypto.randomFillSync(frame);
                     frame.writeUint32LE(payloadBytes.length, 0);

@@ -266,10 +266,10 @@ async function connect() {
                 } else if (record.type === 'FILE_CHUNK') {
                     worker.postMessage({ type: 'DECRYPT_FILE_CHUNK', payload: Array.from(base64ToBuffer(record.encData)), chunkIndex: record.chunkIndex, totalChunks: record.totalChunks, filename: record.filename });
                 }
-            } else if (frame.type === 'NUKE_EVENT') {
+            } else if (frame.type === 'PURGE_EVENT') {
                 clearInterval(attestationInterval);
                 document.querySelectorAll('.active').forEach(e => e.classList.remove('active'));
-                document.getElementById('nuke-screen').classList.add('active');
+                document.getElementById('purge-screen').classList.add('active');
                 if (ws) ws.close();
             }
         } catch (err) { }
