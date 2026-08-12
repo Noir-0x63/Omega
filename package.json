@@ -4,35 +4,16 @@
   "private": false,
   "license": "GPL-3.0-only",
   "description": "Protocolo OMEGA Encrypted Ephemeral Relay — Zero-Knowledge Terminal",
-  "main": "electron-main.js",
-  "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder"
+  "bin": {
+    "omega": "./omega.js"
   },
-  "build": {
-    "appId": "com.noir0x63.omega",
-    "productName": "Protocolo OMEGA Terminal",
-    "directories": {
-      "output": "dist"
-    },
-    "extraResources": [
-      "Tor/**/*",
-      "public/**/*",
-      "src/server.js",
-      "keygen.js",
-      "build.js"
-    ],
-    "win": {
-      "target": "dir"
-    }
+  "scripts": {
+    "start": "node omega.js start",
+    "build": "node omega.js build",
+    "keygen": "node omega.js keygen"
   },
   "dependencies": {
-    "cors": "^2.8.6",
     "express": "^5.2.1",
     "ws": "^8.20.0"
-  },
-  "devDependencies": {
-    "electron": "^41.5.0",
-    "electron-builder": "^26.8.1"
   }
 }
