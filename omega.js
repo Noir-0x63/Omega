@@ -1,0 +1,346 @@
+#!/usr/bin/env node
+const crypto = require('crypto');
+const fs = require('fs');
+const readline = require('readline');
+const { spawn } = require('child_process');
+const path = require('path');
+
+const THEME = {
+    GREEN: '\x1b[32m',
+    WHITE: '\x1b[37m',
+    GRAY: '\x1b[90m',
+    BOLD: '\x1b[1m',
+    RESET: '\x1b[0m',
+    CYAN: '\x1b[36m'
+};
+
+const PROG = '[OMEGA]';
+
+function log(...args) { console.log(PROG, ...args); }
+function error(...args) { console.error(PROG, ...args); }
+
+function hasIdentity() {
+    return fs.existsSync('master_public.pem')
+        && fs.existsSync('master_private.enc')
+        && fs.existsSync('server_secrets.enc');
+}
+
+// ---------------------------------------------------------------- keygen
+
+let pipedLines = [];
+let pipedIndex = 0;
+let pipedReady = false;
+let pipedWaiters = [];
+
+function preparePipedInput() {
+    if (pipedReady || process.stdin.isTTY) return;
+    process.stdin.setEncoding('utf8');
+    let buf = '';
+    process.stdin.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+            pipedLines.push(buf.slice(0, idx).replace(/\r$/, ''));
+            buf = buf.slice(idx + 1);
+        }
+    });
+    process.stdin.on('end', () => {
+        if (buf.length) pipedLines.push(buf.replace(/\r$/, ''));
+        pipedReady = true;
+        while (pipedWaiters.length) pipedWaiters.shift()();
+    });
+}
+
+function nextPipedLine() {
+    if (pipedIndex < pipedLines.length) return Promise.resolve(pipedLines[pipedIndex++]);
+    return new Promise((resolve) => {
+        pipedWaiters.push(() => resolve(pipedLines[pipedIndex++] || ''));
+    });
+}
+
+function askPassphrase(prompt) {
+    if (process.stdin.isTTY) {
+        return new Promise((resolve) => {
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            rl.question(prompt, (answer) => { rl.close(); resolve(answer); });
+        });
+    }
+    // Piped/non-TTY input: serve lines from the pre-collected buffer.
+    process.stdout.write(prompt);
+    return nextPipedLine();
+}
+
+function encryptPrivateKey(pemString, passphrase) {
+    const salt = crypto.randomBytes(32);
+    const iterations = 600000;
+    const key = crypto.pbkdf2Sync(passphrase, salt, iterations, 32, 'sha256');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(pemString, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const envelope = {
+        version: 1,
+        kdf: 'pbkdf2',
+        kdfParams: { iterations: iterations, hash: 'SHA-256' },
+        salt: salt.toString('hex'),
+        iv: iv.toString('hex'),
+        authTag: authTag.toString('hex'),
+        ciphertext: encrypted.toString('hex')
+    };
+    return JSON.stringify(envelope, null, 2);
+}
+
+async function cmdKeygen() {
+    log('RSA-4096 key generation + encrypted-at-rest');
+    if (hasIdentity()) {
+        error('Identity already exists. Refusing to overwrite.');
+        process.exit(1);
+    }
+
+    preparePipedInput();
+    const passphrase = await askPassphrase('[KEYGEN] Enter master passphrase to encrypt private key: ');
+    if (!passphrase || passphrase.length < 12) {
+        error('Passphrase must be at least 12 characters.');
+        process.exit(1);
+    }
+    const confirm = await askPassphrase('[KEYGEN] Confirm passphrase: ');
+    if (passphrase !== confirm) {
+        error('Passphrases do not match.');
+        process.exit(1);
+    }
+
+    log('Generating RSA-4096 keypair...');
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 4096,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+
+    fs.writeFileSync('master_public.pem', publicKey);
+
+    log('Encrypting private key with PBKDF2 (600k) + AES-256-GCM...');
+    fs.writeFileSync('master_private.enc', encryptPrivateKey(privateKey, passphrase));
+
+    const adminSalt = crypto.randomBytes(32);
+    const adminSecret = crypto.scryptSync(passphrase, Buffer.concat([adminSalt, Buffer.from('omega:admin:hmac')]), 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
+    const serverNonce = crypto.randomBytes(32);
+    const secretsEnvelope = {
+        version: 1,
+        adminSalt: adminSalt.toString('hex'),
+        adminSecret: adminSecret.toString('hex'),
+        serverNonce: serverNonce.toString('hex')
+    };
+    fs.writeFileSync('server_secrets.enc', JSON.stringify(secretsEnvelope, null, 2));
+
+    console.log('');
+    log('master_public.pem    - Public key (safe to distribute)');
+    log('master_private.enc   - Encrypted private key (AES-256-GCM + PBKDF2)');
+    log('server_secrets.enc   - Derived server secrets');
+    log('WARNING: Memorize your passphrase. There is no recovery without it.');
+}
+
+// ------------------------------------------------------------------ build
+
+function minifyJS(code) {
+    let result = '';
+    let i = 0;
+    while (i < code.length) {
+        if (code[i] === "'" || code[i] === '"' || code[i] === '`') {
+            const quote = code[i];
+            result += code[i++];
+            while (i < code.length && code[i] !== quote) {
+                if (code[i] === '\\') { result += code[i++]; }
+                if (i < code.length) result += code[i++];
+            }
+            if (i < code.length) result += code[i++];
+        }
+        else if (code[i] === '/' && code[i + 1] === '/') {
+            while (i < code.length && code[i] !== '\n') i++;
+        }
+        else if (code[i] === '/' && code[i + 1] === '*') {
+            i += 2;
+            while (i < code.length - 1 && !(code[i] === '*' && code[i + 1] === '/')) i++;
+            i += 2;
+        }
+        else {
+            result += code[i++];
+        }
+    }
+    return result
+        .replace(/^\s+/gm, '')
+        .replace(/\n{2,}/g, '\n')
+        .trim();
+}
+
+function loadSecrets() {
+    const secrets = JSON.parse(fs.readFileSync('server_secrets.enc', 'utf8'));
+    return { adminToken: secrets.adminSecret, serverNonce: secrets.serverNonce };
+}
+
+function computeAdminPath(adminToken, serverNonce, dayOffset = 0) {
+    const dayNonce = String(Math.floor(Date.now() / 86400000) + dayOffset);
+    const hourlyNonce = String(Math.floor(Date.now() / 3600000));
+    return crypto.createHmac('sha256', adminToken)
+        .update(dayNonce + ':' + hourlyNonce + ':' + serverNonce)
+        .digest('hex');
+}
+
+function cmdBuild() {
+    const { adminToken, serverNonce } = loadSecrets();
+    const todayAdminPath = computeAdminPath(adminToken, serverNonce);
+    const minutesLeft = Math.ceil((3600000 - (Date.now() % 3600000)) / 60000);
+
+    const masterPublicPem = fs.readFileSync('master_public.pem', 'utf8').trim();
+    const pemContents = masterPublicPem
+        .replace('-----BEGIN PUBLIC KEY-----', '')
+        .replace('-----END PUBLIC KEY-----', '')
+        .trim();
+
+    const workerRaw = fs.readFileSync('src/omega-worker.js', 'utf8');
+    const workerMinified = minifyJS(workerRaw);
+    const goldHash = crypto.createHash('sha512').update(workerMinified).digest('hex');
+
+    const clientJsRaw = fs.readFileSync('src/client.js', 'utf8');
+    const clientJsInjected = clientJsRaw
+        .replace('INJECT_MASTER_PUBLIC_KEY', pemContents)
+        .replace('INJECT_EXPECTED_HASH', goldHash);
+    const clientMinified = minifyJS(clientJsInjected);
+
+    const adminClientRaw = fs.readFileSync('src/admin-client.js', 'utf8');
+    const adminClientMinified = minifyJS(adminClientRaw);
+
+    fs.mkdirSync('public', { recursive: true });
+    fs.writeFileSync('public/omega-worker.js', workerMinified);
+    fs.writeFileSync('public/client.js', clientMinified);
+    fs.writeFileSync('public/admin-client.js', adminClientMinified);
+    fs.copyFileSync('src/index.html', 'public/index.html');
+    fs.copyFileSync('src/admin.html', 'public/admin.html');
+    fs.writeFileSync('public/GOLD_HASH.txt', goldHash);
+
+    console.log('');
+    log('Build complete');
+    log(`Admin route: /${todayAdminPath}`);
+    log(`Expires in ${minutesLeft} min`);
+    log('GOLD_HASH: ' + goldHash.slice(0, 32) + '...');
+    console.log('');
+}
+
+// ------------------------------------------------------------------ start
+
+function clearLine() {
+    process.stdout.write('\r\x1b[K');
+}
+
+function drawProgressBar(percent, status = '') {
+    const width = 30;
+    const completed = Math.floor((percent / 100) * width);
+    const remaining = width - completed;
+    const bar = THEME.GREEN + '█'.repeat(completed) + THEME.GRAY + '░'.repeat(remaining) + THEME.RESET;
+    clearLine();
+    process.stdout.write(`${THEME.BOLD}[${bar}] ${percent}%${THEME.RESET} ${THEME.GRAY}${status}${THEME.RESET}`);
+}
+
+function rotateOnionIdentity() {
+    const torOnionDir = path.join(__dirname, 'Tor', 'onion_service');
+    if (fs.existsSync(torOnionDir)) {
+        log('Rotating identity for evasion...');
+        const files = fs.readdirSync(torOnionDir);
+        for (const file of files) {
+            try {
+                const filePath = path.join(torOnionDir, file);
+                if (fs.statSync(filePath).isFile()) {
+                    fs.writeFileSync(filePath, crypto.randomBytes(fs.statSync(filePath).size));
+                }
+                fs.unlinkSync(filePath);
+            } catch (e) { /* ignore */ }
+        }
+    } else {
+        fs.mkdirSync(torOnionDir, { recursive: true });
+    }
+    return torOnionDir;
+}
+
+function showFinalAddress(torOnionDir) {
+    const hostnamePath = path.join(torOnionDir, 'hostname');
+    if (fs.existsSync(hostnamePath)) {
+        const onion = fs.readFileSync(hostnamePath, 'utf8').trim();
+        console.log(`\n\n${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}`);
+        console.log(`${THEME.GREEN}${THEME.BOLD}   ONION: ${THEME.RESET}${THEME.WHITE}${THEME.BOLD}${onion}${THEME.RESET}`);
+        console.log(`${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}\n`);
+    }
+}
+
+async function cmdStart() {
+    console.log(`${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}`);
+    console.log(`${THEME.GREEN}${THEME.BOLD}             TERMINAL - PROTOCOLO OMEGA             ${THEME.RESET}`);
+    console.log(`${THEME.GREEN}${THEME.BOLD}               PROTOCOLO OMEGA v1.0                 ${THEME.RESET}`);
+    console.log(`${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}\n`);
+
+    if (!hasIdentity()) {
+        log('Identity not found. Starting key generation...');
+        await cmdKeygen();
+        console.log('');
+    }
+
+    const torOnionDir = rotateOnionIdentity();
+
+    log('Building assets...');
+    cmdBuild();
+
+    const { adminToken, serverNonce } = loadSecrets();
+    const adminPath = computeAdminPath(adminToken, serverNonce);
+    console.log(`${THEME.CYAN}${THEME.BOLD}[ADMIN]${THEME.RESET} Active route: /${adminPath}\n`);
+
+    const server = require('./src/server');
+    await server.start();
+
+    const torExe = path.join(__dirname, 'Tor', 'tor.exe');
+    const torrc = path.join(__dirname, 'Tor', 'torrc.txt');
+    if (!fs.existsSync(torExe)) {
+        error('Tor binary not found (' + torExe + '). Running in local relay mode (127.0.0.1).');
+    }
+    const tor = spawn(torExe, ['-f', torrc]);
+    tor.on('error', (e) => {
+        error('Tor failed to start: ' + e.message + '. Running in local relay mode.');
+    });
+
+    let torReady = false;
+    tor.stdout.on('data', (data) => {
+        const text = data.toString();
+        const match = text.match(/Bootstrapped (\d+)%/);
+        if (match) {
+            const percent = parseInt(match[1]);
+            let status = 'Connecting to nodes...';
+            if (percent > 10) status = 'Negotiating circuits...';
+            if (percent > 80) status = 'Publishing hidden service...';
+            if (percent === 100) status = 'Service active';
+            drawProgressBar(percent, status);
+            if (percent === 100 && !torReady) {
+                torReady = true;
+                setTimeout(() => showFinalAddress(torOnionDir), 2000);
+            }
+        }
+    });
+
+    const shutdown = () => {
+        console.log(`\n${THEME.GRAY}> Shutting down...${THEME.RESET}`);
+        try { tor.kill(); } catch (e) { /* ignore */ }
+        process.exit();
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+}
+
+// ------------------------------------------------------------------ main
+
+const cmd = process.argv[2];
+if (cmd === 'keygen') {
+    cmdKeygen().catch(e => { error(e); process.exit(1); });
+} else if (cmd === 'build') {
+    try { cmdBuild(); } catch (e) { error(e.message); process.exit(1); }
+} else if (cmd === 'start' || !cmd) {
+    cmdStart().catch(e => { error(e); process.exit(1); });
+} else {
+    console.log(`Usage: node omega.js <keygen|build|start>`);
+    process.exit(1);
+}
