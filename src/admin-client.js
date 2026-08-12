@@ -132,7 +132,7 @@ async function deriveKey(token, salt, ecdhSecret) {
         {
             name: 'HKDF',
             salt: hkdfSalt,
-            info: new TextEncoder().encode('omega-v3-msg-key'),
+            info: new TextEncoder().encode('omega-v1-msg-key'),
             hash: 'SHA-256'
         },
         hkdfBase,
@@ -282,7 +282,7 @@ function connectAdmin() {
                         if (selectedSessionId === sessId || selectedSessionId === null) renderMessages();
                     } catch (err) { }
                 }
-            } else if (frame.type === 'NUKE_EVENT') { location.reload(); }
+            } else if (frame.type === 'PURGE_EVENT') { location.reload(); }
         } catch (err) { }
     };
 }
@@ -341,9 +341,9 @@ document.getElementById('broadcast-btn').onclick = () => {
     updateUserList(); renderMessages();
 };
 
-document.getElementById('nuke-btn').onclick = async () => {
+document.getElementById('purge-btn').onclick = async () => {
     if (!confirm('PURGE ALL DATA?')) return;
-    try { sendStrictFrame({ type: 'NUKE' }); } catch (err) { }
+    try { sendStrictFrame({ type: 'PURGE' }); } catch (err) { }
 };
 
 document.getElementById('zip-upload').onchange = async (e) => {

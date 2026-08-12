@@ -21,7 +21,7 @@ function encryptPrivateKey(pemString, passphrase) {
     const encrypted = Buffer.concat([cipher.update(pemString, 'utf8'), cipher.final()]);
     const authTag = cipher.getAuthTag();
     const envelope = {
-        version: 3,
+        version: 1,
         kdf: 'pbkdf2',
         kdfParams: { iterations: iterations, hash: 'SHA-256' },
         salt: salt.toString('hex'),
@@ -66,7 +66,7 @@ async function main() {
     const adminSecret = crypto.scryptSync(passphrase, Buffer.concat([adminSalt, Buffer.from('omega:admin:hmac')]), 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
     const serverNonce = crypto.randomBytes(32);
     const secretsEnvelope = {
-        version: 2,
+        version: 1,
         adminSalt: adminSalt.toString('hex'),
         adminSecret: adminSecret.toString('hex'),
         serverNonce: serverNonce.toString('hex')

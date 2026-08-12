@@ -23,18 +23,21 @@ namespace OmegaTerminal
 
         public string GetResourcesDirectory()
         {
+            // Primary: packaged assets in the output directory (populated by csproj from repo root).
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string resourcesDir = Path.Combine(baseDir, "Resources");
-            if (!Directory.Exists(resourcesDir))
+            if (Directory.Exists(resourcesDir))
             {
-                // Fallback to local source resources if in debug/test env
-                string localDir = Path.Combine(Directory.GetParent(baseDir)?.Parent?.Parent?.FullName ?? "", "Resources");
-                if (Directory.Exists(localDir))
-                {
-                    resourcesDir = localDir;
-                }
+                return resourcesDir;
             }
-            return resourcesDir;
+            // Fallback: repository root (single source of truth) when running from a dev/test env.
+            // baseDir = <repo>/omega/OmegaTerminal/bin/<config>/net8.0-windows/  → 4 parents = <repo>/omega
+            string repoRoot = Directory.GetParent(baseDir)?.Parent?.Parent?.Parent?.FullName ?? "";
+            if (!Directory.Exists(repoRoot) || !File.Exists(Path.Combine(repoRoot, "launcher.js")))
+            {
+                return resourcesDir;
+            }
+            return repoRoot;
         }
 
         public bool HasKeys()

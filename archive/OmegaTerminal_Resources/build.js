@@ -80,7 +80,7 @@ fs.writeFileSync('public/GOLD_HASH.txt', goldHash);
 
 console.log('');
 console.log('══════════════════════════════════════════════════════════════════');
-console.log('  BUILD COMPLETE — PROTOCOLO OMEGA IRONCLAD v3.1');
+console.log('  BUILD COMPLETE — PROTOCOLO OMEGA v1.0');
 console.log('══════════════════════════════════════════════════════════════════');
 console.log('');
 console.log('  [ADMIN] Active route (hourly rotation + serverNonce):');

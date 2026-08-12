@@ -28,7 +28,7 @@ function drawProgressBar(percent, status = '') {
 console.clear();
 console.log(`${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}`);
 console.log(`${THEME.GREEN}${THEME.BOLD}             TERMINAL - PROTOCOLO OMEGA             ${THEME.RESET}`);
-console.log(`${THEME.GREEN}${THEME.BOLD}              IRONCLAD v3.1 (HARDENED)             ${THEME.RESET}`);
+console.log(`${THEME.GREEN}${THEME.BOLD}               PROTOCOLO OMEGA v1.0                 ${THEME.RESET}`);
 console.log(`${THEME.GREEN}${THEME.BOLD}====================================================${THEME.RESET}\n`);
 
 if (!fs.existsSync('master_public.pem') || !fs.existsSync('master_private.enc')) {
