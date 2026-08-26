@@ -212,16 +212,53 @@ function cmdBuild() {
     fs.mkdirSync('public', { recursive: true });
     fs.writeFileSync('public/omega-worker.js', workerMinified);
     fs.writeFileSync('public/client.js', clientMinified);
-    fs.writeFileSync('public/admin-client.js', adminClientMinified);
     fs.copyFileSync('src/index.html', 'public/index.html');
-    fs.copyFileSync('src/admin.html', 'public/admin.html');
-    fs.writeFileSync('public/GOLD_HASH.txt', goldHash);
+
+    const adminClientHash = crypto.createHash('sha512').update(adminClientMinified).digest('hex');
+
+    // P1: Generate Service Worker with pinned hashes
+    const adminHtmlRaw = fs.readFileSync('src/admin.html', 'utf8');
+    const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlRaw).digest('hex');
+    const masterPemHash = crypto.createHash('sha512').update(masterPublicPem).digest('hex');
+
+    const adminSwCode = `const PINNED = {
+      'admin.html': '${adminHtmlHash}',
+      'admin-client.js': '${adminClientHash}',
+      'master_public.pem': '${masterPemHash}'
+    };
+    self.addEventListener('install', e => e.skipWaiting());
+    self.addEventListener('activate', e => self.clients.claim());
+    self.addEventListener('fetch', e => {
+      if (e.request.method !== 'GET') return;
+      const url = new URL(e.request.url);
+      const name = url.pathname.split('/').pop();
+      if (PINNED[name]) {
+        e.respondWith((async () => {
+          const resp = await fetch(e.request);
+          const buf = await resp.arrayBuffer();
+          const digest = await crypto.subtle.digest('SHA-512', buf);
+          const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2,'0')).join('');
+          if (hex !== PINNED[name]) {
+            return new Response('INTEGRITY FAILURE', { status: 500 });
+          }
+          return new Response(buf, resp);
+        })());
+      }
+    });
+    `;
+
+    fs.mkdirSync('admin', { recursive: true });
+    fs.writeFileSync('admin/admin-client.js', adminClientMinified);
+    fs.writeFileSync('admin/admin.html', adminHtmlRaw);
+    fs.writeFileSync('admin/admin-sw.js', adminSwCode);
 
     console.log('');
     log('Build complete');
     log(`Admin route: /${todayAdminPath}`);
     log(`Expires in ${minutesLeft} min`);
-    log('GOLD_HASH: ' + goldHash.slice(0, 32) + '...');
+    log('SRI admin-client.js: sha512-' + adminClientHash);
+    log('SRI admin.html: sha512-' + adminHtmlHash);
+    log('SW Pin hashes embedded.');
     console.log('');
 }
 

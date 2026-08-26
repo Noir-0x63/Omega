@@ -12,6 +12,7 @@ let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.to
 // mediante un intercambio ECDH E2EE con cada cliente. El servidor solo retransmite
 // las claves públicas sin acceso al material criptográfico.
 const sessionECDHSecrets = {};
+const sessionEcdhPubHex = {};  // sessionId -> client ECDH public key hex
 
 function bufferToBase64(buf) {
     let binary = '';
@@ -167,6 +168,31 @@ function sendStrictFrame(obj) {
     ws.send(frame);
 }
 
+// P6: PoW solver for admin authentication
+async function solvePoW(challenge, difficulty) {
+    let nonce = 0;
+    const enc = new TextEncoder();
+    while (true) {
+        const candidate = nonce.toString(16) + challenge;
+        const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(candidate));
+        const hash = new Uint8Array(hashBuf);
+        let zeroBits = 0;
+        let solved = false;
+        for (const byte of hash) {
+            if (byte === 0) { zeroBits += 8; }
+            else {
+                let b = byte;
+                while ((b & 0x80) === 0) { zeroBits++; b <<= 1; }
+                break;
+            }
+            if (zeroBits >= difficulty) { solved = true; break; }
+        }
+        if (solved) return nonce.toString(16);
+        nonce++;
+        if (nonce % 2000 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+}
+
 document.getElementById('auth-btn').onclick = async () => {
     if (pendingEncFile) {
         const passphrase = document.getElementById('passphrase-input').value;
@@ -198,8 +224,12 @@ function connectAdmin() {
     ws = new WebSocket(`${proto}//${location.host}`);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
+        // P1: Register integrity-pinning Service Worker
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('admin-sw.js').catch(() => {});
+        }
         sendStrictFrame({ type: 'HANDSHAKE', sessionId: sessionId });
-        sendStrictFrame({ type: 'REQ_CHALLENGE' });
+        sendStrictFrame({ type: 'REQ_POW' });
     };
     ws.onmessage = async (e) => {
         try {
@@ -210,9 +240,17 @@ function connectAdmin() {
 
             if (frame.type === 'AUTH_CHALLENGE') {
                 // PATCH VULN-03: Domain Separation — Prevents Blind Signing Oracle.
+                // P8/L4: Validate nonce format
+                if (typeof frame.nonce !== 'string' || !/^[a-f0-9]{64}$/.test(frame.nonce)) return;
                 const separatedNonce = 'OMEGA_ADMIN_AUTH:' + frame.nonce;
                 const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, masterSignKey, new TextEncoder().encode(separatedNonce));
                 sendStrictFrame({ type: 'ADMIN_AUTH', signature: bufferToBase64(sig) });
+            }
+
+            if (frame.type === 'POW_CHALLENGE') {
+                const nonce = await solvePoW(frame.challenge, frame.difficulty);
+                sendStrictFrame({ type: 'REQ_CHALLENGE', powNonce: nonce });
+                return;
             }
 
             // PFS-FIX: ECDH_EXCHANGE — Recibe la clave pública de un cliente (retransmitida
@@ -221,14 +259,15 @@ function connectAdmin() {
             // El servidor NUNCA ve ni toca el secreto compartido.
             if (frame.type === 'ECDH_EXCHANGE' && frame.sessionId && frame.publicKey) {
                 try {
+                    sessionEcdhPubHex[frame.sessionId] = frame.publicKey;
                     const { keyPair, publicKeyHex } = await generateAdminECDH();
                     const sharedSecret = await computeAdminECDHSecret(keyPair, frame.publicKey);
                     sessionECDHSecrets[frame.sessionId] = sharedSecret;
-                    sendStrictFrame({
-                        type: 'ECDH_EXCHANGE',
-                        publicKey: publicKeyHex,
-                        targetSession: frame.sessionId
-                    });
+                    // P3: Sign ECDH public key with RSA-PSS for authenticated exchange
+                    const sig = await crypto.subtle.sign(
+                        { name: 'RSA-PSS', saltLength: 32 }, masterSignKey,
+                        new TextEncoder().encode('OMEGA_ECDH:' + frame.sessionId + ':' + publicKeyHex));
+                    sendStrictFrame({ type: 'ECDH_EXCHANGE', publicKey: publicKeyHex, targetSession: frame.sessionId, signature: bufferToBase64(sig) });
                 } catch (err) { }
             }
 
@@ -253,7 +292,18 @@ function connectAdmin() {
                             return; // No hay ECDH E2EE completado para esta sesión.
                         }
 
+                        // P3.3: Verify ECDH fingerprint matches stored client key
+                        if (initData.ecdhFingerprint && sessionEcdhPubHex[sessId]) {
+                            const fpBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId]));
+                            const expectedFp = bufferToBase64(fpBuf);
+                            if (initData.ecdhFingerprint !== expectedFp) return; // substitution -> rejection
+                        }
+
+                        const bindingKey = sessId + ':' + (initData.ecdhFingerprint || '');
+                        if (users[sessId] && users[sessId].bindingKey && users[sessId].bindingKey !== bindingKey) return; // re-key rejected
+                        if (users[sessId] && users[sessId].bindingKey === bindingKey) return; // already registered
                         users[sessId] = {
+                            bindingKey,
                             username: initData.username,
                             // PFS-FIX: deriveKey ahora usa el secreto ECDH E2EE local,
                             // NO el que viajaba dentro del RSA. PFS real.

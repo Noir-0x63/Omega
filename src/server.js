@@ -21,7 +21,6 @@ const HANDSHAKE_TIMEOUT = 20000;
 const MAX_CONN_PER_ID = 2;
 const MAX_TOTAL_CONN = 500;
 const SESSION_MAX_AGE = 3600000;
-const MAX_INPUT_LENGTH = 4096;
 
 let HMAC_SECRET = null;
 let SERVER_NONCE = null;
@@ -115,7 +114,8 @@ const sessionSockets = new Map();
 const challenges = new Map();
 const activeSessions = new Map();
 const wss = new WebSocket.Server({ noServer: true });
-const ipBanList = new Map();
+const sessionEcdhFp = new Map();          // sessionId -> sha256(pub) of FIRST registration
+const ECDH_WINDOW_MS = 5000;
 
 function isSessionExpired(sessionId) {
     const session = activeSessions.get(sessionId);
@@ -131,13 +131,23 @@ async function loadVault() {
 }
 // Removed auto-loadVault call, now handled in initSecrets
 
-let vaultMutex = Promise.resolve();
-
+let vaultTimer = null, vaultDirty = false;
 function saveVault() {
-    vaultMutex = vaultMutex.then(async () => {
-        try { await fs.writeFile(VAULT_FILE, JSON.stringify(messageVault, null, 2)); } catch (e) { }
-    }).catch(() => { });
-    return vaultMutex;
+    vaultDirty = true;
+    if (vaultTimer) return;
+    vaultTimer = setTimeout(async () => {
+        vaultTimer = null;
+        const snap = messageVault.slice();
+        try { await fs.writeFile(VAULT_FILE, JSON.stringify(snap)); } catch {}
+        vaultDirty = false;
+    }, 1000);
+}
+
+process.on('SIGTERM', flushAndExit); process.on('SIGINT', flushAndExit);
+async function flushAndExit() {
+    if (vaultDirty) { clearTimeout(vaultTimer);
+        await fs.writeFile(VAULT_FILE, JSON.stringify(messageVault)); }
+    process.exit();
 }
 
 setInterval(async () => {
@@ -172,9 +182,6 @@ setInterval(() => {
             // PFS-FIX: sessionECDH.delete eliminado — el servidor ya no almacena material ECDH.
         }
     }
-    for (const [ip, expiry] of ipBanList) {
-        if (now > expiry) ipBanList.delete(ip);
-    }
 }, 60000);
 
 function hashField(val) {
@@ -183,12 +190,15 @@ function hashField(val) {
     return crypto.createHash('sha256').update(String(val) + salt).digest('hex');
 }
 
+let cachedMasterPublicKey = null;
 async function getMasterPublicKey() {
+    if (cachedMasterPublicKey) return cachedMasterPublicKey;
     try {
-        return await fs.readFile(path.join(dataDir, 'master_public.pem'), 'utf8');
+        cachedMasterPublicKey = await fs.readFile(path.join(dataDir, 'master_public.pem'), 'utf8');
     } catch (e) {
-        try { return await fs.readFile('master_public.pem', 'utf8'); } catch { return null; }
+        try { cachedMasterPublicKey = await fs.readFile('master_public.pem', 'utf8'); } catch { return null; }
     }
+    return cachedMasterPublicKey;
 }
 
 function sanitizeString(input, maxLen = 256) {
@@ -219,8 +229,18 @@ app.use((req, res, next) => {
 });
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, '../public/index.html')));
+
+// P1: Serve admin assets from admin/ directory (not public/)
+app.get('/admin-client.js', (req, res) => {
+    res.sendFile(path.join(__dirname, '../admin/admin-client.js'));
+});
+app.get('/admin-sw.js', (req, res) => {
+    res.sendFile(path.join(__dirname, '../admin/admin-sw.js'));
+});
+
 app.get('/:token', (req, res, next) => {
-    if (isValidAdminPath(req.params.token)) return res.sendFile(path.join(__dirname, '../public/admin.html'));
+    if (isValidAdminPath(req.params.token))
+        return res.sendFile(path.join(__dirname, '../admin/admin.html'));
     next();
 });
 app.use(express.static(path.join(__dirname, '../public')));
@@ -268,7 +288,6 @@ wss.on('connection', (ws) => {
     ws.lastReset = Date.now();
     ws.sessionId = null;
     ws.lastBroadcast = 0;
-    ws.authenticated = false;
     ws.attestPublicKey = null;
     ws.attestChallenge = null;
     ws.attestTimeout = null;
@@ -322,6 +341,10 @@ wss.on('connection', (ws) => {
                 sessionSockets.get(ws.sessionId).add(ws);
 
                 sendStrictFrame(ws, { type: 'HANDSHAKE_ACK' });
+                // P4: ECDH window — close if no ECDH received within timeout
+                ws.ecdhWindow = setTimeout(() => {
+                    if (!sessionEcdhFp.has(ws.sessionId)) ws.close(1008, 'NO_ECDH');
+                }, ECDH_WINDOW_MS);
                 return;
             }
 
@@ -339,12 +362,17 @@ wss.on('connection', (ws) => {
                     if (sockets) {
                         for (const s of sockets) {
                             if (s.readyState === WebSocket.OPEN) {
-                                sendStrictFrame(s, { type: 'ECDH_EXCHANGE', publicKey: data.publicKey });
+                                sendStrictFrame(s, { type: 'ECDH_EXCHANGE', publicKey: data.publicKey, signature: data.signature });
                             }
                         }
                     }
                 } else {
                     // Cliente → Admin: almacenar en el socket y retransmitir si admin está conectado.
+                    // P4: Fingerprint binding — immutable per session
+                    const fp = crypto.createHash('sha256').update(data.publicKey).digest('hex');
+                    const prior = sessionEcdhFp.get(ws.sessionId);
+                    if (prior && prior !== fp) return ws.close(1008, 'SESSION_KEY_MISMATCH');
+                    sessionEcdhFp.set(ws.sessionId, fp);
                     ws.ecdhPublicKey = data.publicKey;
                     if (adminSocket && adminSocket.readyState === WebSocket.OPEN) {
                         sendStrictFrame(adminSocket, {
@@ -363,6 +391,11 @@ wss.on('connection', (ws) => {
             }
 
             if (data.type === 'REQ_CHALLENGE') {
+                // P6: PoW required before issuing admin challenge
+                if (!data.powNonce || !verifyPoW(ws, data.powNonce)) {
+                    const { challenge, difficulty } = generatePoWChallenge(ws);
+                    return sendStrictFrame(ws, { type: 'POW_CHALLENGE', challenge, difficulty });
+                }
                 const nonce = crypto.randomBytes(32).toString('hex');
                 challenges.set(ws, { nonce, ts: Date.now() });
                 return sendStrictFrame(ws, { type: 'AUTH_CHALLENGE', nonce });
@@ -389,7 +422,6 @@ wss.on('connection', (ws) => {
                     if (isValid) {
                         if (adminSocket && adminSocket.readyState === WebSocket.OPEN) adminSocket.close(1000);
                         adminSocket = ws;
-                        ws.authenticated = true;
                         challenges.delete(ws);
                         for (let msg of messageVault) sendStrictFrame(ws, { type: 'HISTORY', data: msg });
                         // PFS-FIX: Al conectar admin, retransmitir claves ECDH pendientes
@@ -425,7 +457,11 @@ wss.on('connection', (ws) => {
                 if (!data.user || typeof data.user !== 'string') return ws.close(1008);
                 const sanitizedUser = sanitizeString(data.user, 64);
                 if (!sanitizedUser) return ws.close(1008);
+                // P4: INIT requires ECDH completed
+                if (!sessionEcdhFp.has(ws.sessionId)) return ws.close(1008, 'INIT_WITHOUT_ECDH');
                 ws.username = sanitizedUser;
+                // P9: Attestation required — fail-closed
+                if (!data.attestKey || typeof data.attestKey !== 'string') return ws.close(1008, 'ATTEST_REQUIRED');
                 ws.initData = { ...data, user: sanitizedUser, sessionId: ws.sessionId };
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
                 sessionSockets.get(ws.sessionId).add(ws);
@@ -493,11 +529,28 @@ wss.on('connection', (ws) => {
                 return;
             }
 
+            if (data.type === 'PURGE') {
+                if (ws !== adminSocket) return;  // admin-only
+                messageVault = [];
+                saveVault();
+                // Broadcast purge event to all clients
+                for (let client of wss.clients) {
+                    if (client.readyState === WebSocket.OPEN) {
+                        sendStrictFrame(client, { type: 'PURGE_EVENT' });
+                    }
+                }
+                return;
+            }
+
             if (data.type === 'ASYNC_MSG' || data.type === 'SERVER_MSG' || data.type === 'FILE_META' || data.type === 'FILE_CHUNK' || data.type === 'BROADCAST') {
+                // P7: Only admin can send files
+                if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && ws !== adminSocket) return;
+                // L3: Non-admin without INIT cannot send messages
+                if (ws !== adminSocket && !ws.initData) return;
                 const isFromAdmin = (ws === adminSocket);
 
-                if (!isFromAdmin && now - ws.lastBroadcast < BROADCAST_LIMIT_MS) return;
-                ws.lastBroadcast = now;
+                if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST') && now - ws.lastBroadcast < BROADCAST_LIMIT_MS) return;
+                if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST')) ws.lastBroadcast = now;
 
                 if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST')) return;
 
@@ -521,25 +574,32 @@ wss.on('connection', (ws) => {
                 safeContent.s = isFromAdmin ? 'ADMIN' : hashField(ws.sessionId);
                 if (safeContent.targetSession && safeContent.targetSession !== 'ALL') safeContent.ts = hashField(safeContent.targetSession);
 
-                const record = { timestamp: Date.now(), content: safeContent };
+                // P5: Strip metadata — only ciphertext + random id + type + timestamp
+                const record = {
+                    id: crypto.randomBytes(16).toString('hex'),
+                    type: safeContent.type,
+                    payload: safeContent.payload ?? null,
+                    ts: Date.now()
+                };
+                const vaultRecord = { timestamp: Date.now(), content: safeContent };
                 if (needsVaultWrite) {
                     messageVault.push(record);
                     if (messageVault.length > MAX_VAULT_SIZE) messageVault.shift();
-                    await saveVault();
+                    saveVault();
                 }
 
                 if (adminSocket && !isFromAdmin) {
-                    const adminRecord = { ...record, content: { ...record.content, s: ws.sessionId } };
+                    const adminRecord = { ...vaultRecord, content: { ...vaultRecord.content, s: ws.sessionId } };
                     sendStrictFrame(adminSocket, { type: 'NEW_MESSAGE', data: adminRecord });
                 }
 
                 if (data.targetSession === 'ALL' || data.type === 'BROADCAST') {
                     for (let [, sockets] of sessionSockets) {
-                        for (let s of sockets) if (s !== ws && s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: record });
+                        for (let s of sockets) if (s !== ws && s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: vaultRecord });
                     }
                 } else if (data.targetSession && data.targetSession !== 'ADMIN') {
                     const sockets = sessionSockets.get(data.targetSession);
-                    if (sockets) for (let s of sockets) if (s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: record });
+                    if (sockets) for (let s of sockets) if (s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: vaultRecord });
                 }
             }
         } catch (e) { }
@@ -547,6 +607,7 @@ wss.on('connection', (ws) => {
 
     ws.on('close', () => {
         clearTimeout(hTimeout);
+        if (ws.ecdhWindow) clearTimeout(ws.ecdhWindow);
         if (ws.attestInterval) clearInterval(ws.attestInterval);
         if (ws.attestTimeout) clearTimeout(ws.attestTimeout);
         if (ws.sessionId) {
@@ -556,7 +617,7 @@ wss.on('connection', (ws) => {
             if (session) {
                 if (session.count <= 1) {
                     activeSessions.delete(ws.sessionId);
-                    // PFS-FIX: sessionECDH.delete eliminado — ya no existe material ECDH en servidor.
+                    sessionEcdhFp.delete(ws.sessionId);
                 } else {
                     session.count--;
                 }
@@ -571,8 +632,9 @@ wss.on('connection', (ws) => {
 module.exports = {
     start: async (dir) => {
         await initSecrets(dir);
-        server.listen(process.env.PORT || 3000);
-        console.log('[SERVER] OMEGA Secure Relay started.');
+        const BIND = process.env.OMEGA_BIND || '127.0.0.1';
+        server.listen(process.env.PORT || 3000, BIND);
+        console.log(`[SERVER] OMEGA Secure Relay started on ${BIND}:${process.env.PORT || 3000}`);
     },
     setRelayStatus: (status) => { 
         RELAY_ENABLED = status;
