@@ -5,7 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src 'self' ws: wss:; script-src 'self' blob:; style-src 'self' 'unsafe-inline';">
+        content="default-src 'none';
+             script-src 'self' blob:;
+             connect-src 'self' ws: wss:;
+             style-src 'self' 'unsafe-inline';
+             img-src 'self' data:;
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
     <title>Terminal Admin</title>
     <style>
         body {
@@ -166,8 +171,14 @@
         document.getElementById('send-zip-btn').addEventListener('click', function () {
             document.getElementById('zip-upload').click();
         });
+        // P1: Register integrity-pinning Service Worker
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('admin-sw.js').catch(function() {});
+        }
     </script>
-    <script src="admin-client.js"></script>
+    <script src="admin-client.js"
+        integrity="sha512-__HASH_ADMIN_CLIENT__"
+        crossorigin="anonymous"></script>
 </body>
 
 </html>

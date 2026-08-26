@@ -19,6 +19,7 @@ vault.json
 
 # Generated folders
 public/
+admin/
 Tor/
 dist/
 onion_service/

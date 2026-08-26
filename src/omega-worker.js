@@ -7,6 +7,8 @@ const initPromise = new Promise(resolve => { initResolver = resolve; });
 let sendCounter = 0;
 let receiveCounter = 0;
 
+const fileChunkCounters = {};  // fileId -> last chunk index
+
 function secureBufferToBase64(buffer) {
     let binary = '';
     const bytes = new Uint8Array(buffer);
@@ -123,6 +125,10 @@ self.onmessage = async (e) => {
             adminPublicKey = await crypto.subtle.importKey('spki', binaryDer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
 
             const enc = new TextEncoder();
+            // P3.3: Compute ECDH fingerprint for binding
+            const ecdhFpBuf = await crypto.subtle.digest('SHA-256', enc.encode(d.ecdhPubHex || ''));
+            const ecdhFingerprint = secureBufferToBase64(ecdhFpBuf);
+
             // PFS-FIX: El ecdhSecret ya NO se incluye en el payload RSA.
             // Incluirlo antes destruía el PFS, ya que un compromiso futuro de la
             // clave RSA privada permitía extraer el secreto efímero y descifrar
@@ -132,6 +138,7 @@ self.onmessage = async (e) => {
                 token: d.token,
                 username: d.username,
                 sessionId: d.sessionId,
+                ecdhFingerprint: ecdhFingerprint,
                 ts: Date.now()
             }));
             const encInit = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, adminPublicKey, initPayloadBuf);
@@ -172,18 +179,25 @@ self.onmessage = async (e) => {
             const payloadWithCounter = JSON.stringify({ p: d.payload, c: sendCounter, t: Date.now() });
             const plainBuf = enc.encode(payloadWithCounter);
             const encData = await aesGcmEncrypt(localKey, plainBuf);
-            crypto.getRandomValues(plainBuf); // PARCHE VULN: Aislamiento de Memoria (sobreescritura de buffer en texto plano)
+            plainBuf.fill(0); // P8/I4: Zeroize plaintext buffer
             self.postMessage({ type: 'ENCRYPT_VAULT_RESULT', payload: secureBufferToBase64(encData), msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_MSG') {
             const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
             const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
-            crypto.getRandomValues(decBuf); // PARCHE VULN: Aislamiento de Memoria (destruir datos tras parseo)
+            decBuf.fill(0); // P8/I4: Zeroize buffer after parsing
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
             receiveCounter = decodedObj.c;
             self.postMessage({ type: 'DECRYPT_MSG_RESULT', payload: decodedObj.p, msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_FILE_CHUNK') {
+            // P8/C2: FILE_CHUNK counter — reject replay
+            const fileId = d.filename;
+            if (fileChunkCounters[fileId] !== undefined && d.chunkIndex <= fileChunkCounters[fileId]) {
+                self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY' });
+                return;
+            }
+            fileChunkCounters[fileId] = d.chunkIndex;
             const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
             self.postMessage({ type: 'DECRYPT_FILE_CHUNK_RESULT', chunkIndex: d.chunkIndex, totalChunks: d.totalChunks, filename: d.filename, payload: decBuf.buffer }, [decBuf.buffer]);
         }

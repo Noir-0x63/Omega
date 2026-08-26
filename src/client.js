@@ -21,6 +21,16 @@ const MASTER_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
 INJECT_MASTER_PUBLIC_KEY
 -----END PUBLIC KEY-----`;
 
+// P3: Admin ECDH signature verification
+let adminVerifyKey = null;
+async function getAdminVerifyKey() {
+    if (adminVerifyKey) return adminVerifyKey;
+    const der = base64ToBuffer(MASTER_PUBLIC_KEY.replace(/-----(BEGIN|END) PUBLIC KEY-----|\s/g, ''));
+    adminVerifyKey = await crypto.subtle.importKey('spki', der.buffer,
+        { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['verify']);
+    return adminVerifyKey;
+}
+
 function sendNoise() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const noise = new Uint8Array(4096);
@@ -96,7 +106,7 @@ function sendMessageWithPoW(payloadObj, powNonce) {
 async function generateClientECDH() {
     ecdhKeyPair = await crypto.subtle.generateKey(
         { name: 'ECDH', namedCurve: 'P-256' },
-        true,
+        false,
         ['deriveBits']
     );
     const publicKeyRaw = await crypto.subtle.exportKey('raw', ecdhKeyPair.publicKey);
@@ -185,7 +195,7 @@ function initWorker() {
             };
             // PARCHE VULN-1: Pasar el secreto ECDH efímero al Worker para el KDF de dos etapas.
             // ecdhSharedSecret es Uint8Array generada por el ECDH de esta sesión.
-            worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null });
+            worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null, ecdhPubHex: window._clientEcdhPubHex || '' });
         } catch (e) {
             reject(e);
         }
@@ -212,6 +222,7 @@ async function connect() {
             // la clave pública para que el servidor la retransmita al Admin.
             if (frame.type === 'HANDSHAKE_ACK') {
                 const clientPubHex = await generateClientECDH();
+                window._clientEcdhPubHex = clientPubHex;
                 sendStrictFrame(JSON.stringify({ type: 'ECDH_EXCHANGE', publicKey: clientPubHex }));
                 return;
             }
@@ -221,6 +232,15 @@ async function connect() {
             // Ahora el cliente computa el secreto compartido localmente con la clave
             // pública del Admin y su propia clave privada ECDH efímera.
             if (frame.type === 'ECDH_EXCHANGE') {
+                // P3.2: Verify admin's ECDH signature against master public key
+                if (!frame.signature) {
+                    ws.close(1008, 'ECDH_NO_SIG');
+                    return;
+                }
+                const ok = await crypto.subtle.verify({ name: 'RSA-PSS', saltLength: 32 },
+                    await getAdminVerifyKey(), base64ToBuffer(frame.signature).buffer,
+                    new TextEncoder().encode('OMEGA_ECDH:' + sessionId + ':' + frame.publicKey));
+                if (!ok) { ws.close(1008, 'ECDH_AUTH_FAIL'); return; }  // fail-closed
                 await computeECDHSharedSecret(frame.publicKey);
                 // PARCHE HALLAZGO-C: Abortar si el ECDH no completó correctamente.
                 if (!ecdhSharedSecret || !pfsReady) {
