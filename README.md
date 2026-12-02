@@ -1,41 +1,41 @@
-# Protocolo OMEGA
+# OMEGA Protocol
 
-Relay de comunicaciones efímeras E2EE sobre Tor Hidden Services. El cifrado ocurre íntegramente en el navegador mediante la WebCrypto API; el servidor actúa como relay ciego sin acceso al material criptográfico de los mensajes.
+Ephemeral E2EE communications relay over Tor Hidden Services. Encryption occurs entirely in the browser through the WebCrypto API; the server acts as a blind relay with no access to the cryptographic material of the messages.
 
-## Cómo funciona
+## How it works
 
-- **Cliente (navegador):** genera sus propias claves, cifra cada mensaje con AES-256-GCM y lo transmite en frames binarios de 4096 bytes con padding aleatorio.
-- **Servidor (relay):** reenvía los mensajes sin poder leerlos. No almacena claves ni texto plano.
-- **Operador (admin):** descifra los mensajes en su navegador. El relay nunca ve la clave privada.
+- **Client (browser):** generates its own keys, encrypts each message with AES-256-GCM, and transmits it in 4096-byte binary frames with random padding.
+- **Server (relay):** forwards messages without being able to read them. It stores neither keys nor plaintext.
+- **Operator (admin):** decrypts messages in their browser. The relay never sees the private key.
 
-La identidad del relay es **volátil**: se genera una nueva dirección `.onion` en cada arranque y las llaves previas se destruyen.
+The relay identity is **volatile**: a new `.onion` address is generated on every startup and the previous keys are destroyed.
 
-## Características de seguridad
+## Security features
 
-- **Cifrado:** AES-256-GCM con IV único por mensaje.
-- **Derivación de claves:** PBKDF2 (600 000 iteraciones) + HKDF con secreto ECDH efímero como salt (Perfect Forward Secrecy).
-- **Intercambio de claves:** ECDH P-256 cliente↔admin a través del relay (relay ciego).
-- **Autenticación del admin:** RSA-4096 con RSA-OAEP (INIT) y RSA-PSS (desafío-respuesta).
-- **Atestación del cliente:** ECDSA P-256, verificada por el servidor cada 30 s.
-- **Anti-DoS:** prueba de trabajo (PoW) adaptativa de 16–24 bits.
-- **Anti-análisis de tráfico:** frames de tamaño fijo, padding y ruido estocástico.
-- **Memoria:** los buffers de texto plano se sobrescriben tras su uso.
+- **Encryption:** AES-256-GCM with a unique IV per message.
+- **Key derivation:** PBKDF2 (600,000 iterations) + HKDF with an ephemeral ECDH secret as salt (Perfect Forward Secrecy).
+- **Key exchange:** ECDH P-256 client↔admin through the relay (blind relay).
+- **Admin authentication:** RSA-4096 with RSA-OAEP (INIT) and RSA-PSS (challenge-response).
+- **Client attestation:** ECDSA P-256, verified by the server every 30 s.
+- **Anti-DoS:** adaptive proof of work (PoW) of 16–24 bits.
+- **Anti-traffic-analysis:** fixed-size frames, padding, and stochastic noise.
+- **Memory:** plaintext buffers are overwritten after use.
 
-## Requisitos
+## Requirements
 
-- Node.js 18 o superior.
-- Tor (binario de `Tor/` con configuración en `Tor/torrc.txt`) para operar como servicio oculto. Si no está disponible, el relay se ejecuta en modo local (`127.0.0.1:3000`).
+- Node.js 18 or higher.
+- Tor (`Tor/` binary with configuration in `Tor/torrc.txt`) to operate as a hidden service. If unavailable, the relay runs in local mode (`127.0.0.1:3000`).
 
-## Uso
+## Usage
 
 ```bash
 npm install
-node omega.js keygen    # genera identidad RSA-4096 (una sola vez)
-node omega.js build     # genera los assets del cliente en public/
-node omega.js start     # arranca relay + Tor
+node omega.js keygen    # generates RSA-4096 identity (once only)
+node omega.js build     # generates the client assets in public/
+node omega.js start     # starts relay + Tor
 ```
 
-O directamente con npm:
+Or directly with npm:
 
 ```bash
 npm run keygen
@@ -43,53 +43,53 @@ npm run build
 npm start
 ```
 
-### Flujo de primer arranque
+### First-start flow
 
-1. `start` detecta si no hay identidad y ejecuta `keygen` automáticamente.
-2. Pide una frase de contraseña maestra (mínimo 12 caracteres). **Es irrecuperable**: si se pierde, la identidad no puede restaurarse.
-3. Genera los assets, rota la identidad `.onion` y arranca el servidor y Tor.
-4. Muestra la ruta admin rotativa y, al completar el bootstrap, la dirección `.onion`.
+1. `start` detects whether there is no identity and runs `keygen` automatically.
+2. It prompts for a master passphrase (minimum 12 characters). **It is unrecoverable**: if lost, the identity cannot be restored.
+3. It generates the assets, rotates the `.onion` identity, and starts the server and Tor.
+4. It displays the rotating admin path and, once bootstrap completes, the `.onion` address.
 
-### Comandos
+### Commands
 
-| Comando | Descripción |
+| Command | Description |
 |---------|-------------|
-| `omega.js keygen` | Genera la identidad RSA-4096 y la cifra en reposo. |
-| `omega.js build` | Minifica e inyecta los assets del cliente en `public/`. |
-| `omega.js start` | Arranca el relay (y Tor si está disponible). |
+| `omega.js keygen` | Generates the RSA-4096 identity and encrypts it at rest. |
+| `omega.js build` | Minifies and injects the client assets into `public/`. |
+| `omega.js start` | Starts the relay (and Tor if available). |
 
-## Arquitectura
+## Architecture
 
 ```
 ┌──────────────┐        ┌──────────────────┐        ┌──────────────┐
-│  Cliente A    │ ◄────► │  Relay (Node.js) │ ◄────► │  Admin        │
-│  (navegador)  │  Tor   │  relay ciego      │  Tor   │  (navegador)  │
+│  Client A    │ ◄────► │  Relay (Node.js) │ ◄────► │  Admin        │
+│  (browser)    │  Tor   │  blind relay     │  Tor   │  (browser)    │
 └──────────────┘        └──────────────────┘        └──────────────┘
-     E2EE (ECDH + AES-GCM) entre cliente y admin
+     E2EE (ECDH + AES-GCM) between client and admin
 ```
 
-- `src/server.js` — relay HTTP/WebSocket: sesiones, PoW, relay ECDH, atestación, vault.
-- `src/omega-worker.js` — worker criptográfico del cliente.
-- `src/client.js`, `src/admin.html` — cliente y panel de administración.
-- `omega.js` — CLI unificado (keygen, build, start).
+- `src/server.js` — HTTP/WebSocket relay: sessions, PoW, ECDH relay, attestation, vault.
+- `src/omega-worker.js` — client cryptographic worker.
+- `src/client.js`, `src/admin.html` — client and admin panel.
+- `omega.js` — unified CLI (keygen, build, start).
 
-## Gestión de claves
+## Key management
 
-- `master_public.pem` — clave pública (distribuible; se inyecta en el cliente en el build).
-- `master_private.enc` — clave privada cifrada en reposo con AES-256-GCM (PBKDF2). Se descifra solo en el navegador del admin.
-- `server_secrets.enc` — secretos del servidor (HMAC del admin + nonce).
+- `master_public.pem` — public key (distributable; injected into the client at build time).
+- `master_private.enc` — private key encrypted at rest with AES-256-GCM (PBKDF2). It is decrypted only in the admin's browser.
+- `server_secrets.enc` — server secrets (admin HMAC + nonce).
 
-## Parámetros del relay
+## Relay parameters
 
-| Parámetro | Valor |
+| Parameter | Value |
 |-----------|-------|
-| Tamaño de frame | 4096 bytes |
-| Límite de conexiones por sesión | 2 |
-| Conexiones globales máx. | 500 |
-| Caducidad de sesión | 1 hora |
-| PoW | 16–24 bits adaptativo |
-| Purga del vault | cada 24 h |
+| Frame size | 4096 bytes |
+| Connection limit per session | 2 |
+| Max. global connections | 500 |
+| Session expiry | 1 hour |
+| PoW | 16–24 bits adaptive |
+| Vault purge | every 24 h |
 
-## Licencia
+## License
 
-GNU General Public License v3.0. Ver [LICENSE](LICENSE).
+GNU General Public License v3.0. See [LICENSE](LICENSE).

@@ -1,17 +1,17 @@
-# 🔒 Protocolo OMEGA v3.1 — Reporte de Verificación Post-Auditoría
+# 🔒 OMEGA Protocol v3.1 — Post-Audit Verification Report
 
-**Fecha:** 30 de abril de 2026  
-**Auditor:** Noir0x63  
-**Versión:** IRONCLAD v3.1  
-**Resultado:** ✅ **44/44 tests passed — ALL CLEAR**
+**Date:** April 30, 2026
+**Auditor:** Noir0x63
+**Version:** IRONCLAD v3.1
+**Result:** ✅ **44/44 tests passed — ALL CLEAR**
 
 ---
 
-## 1. Resumen Ejecutivo
+## 1. Executive Summary
 
-Se ejecutó una suite de verificación automatizada de 44 tests contra el servidor OMEGA v3.1 para validar la implementación correcta de los 5 hallazgos del reporte de auditoría criptográfica ofensiva. Todos los tests pasaron. Adicionalmente, se identificó y corrigió un **bug crítico de regresión** en el pipeline de build que generaba un `SyntaxError` en runtime.
+An automated verification suite of 44 tests was executed against the OMEGA v3.1 server to validate the correct implementation of the 5 findings from the offensive cryptographic audit report. All tests passed. Additionally, a **critical regression bug** was identified and fixed in the build pipeline that produced a `SyntaxError` at runtime.
 
-| Categoría | Tests | Resultado |
+| Category | Tests | Result |
 |-----------|-------|-----------|
 | HTTP Hardening | 9 | ✅ 9/9 |
 | WebSocket + ECDH PFS | 4 | ✅ 4/4 |
@@ -25,40 +25,40 @@ Se ejecutó una suite de verificación automatizada de 44 tests contra el servid
 
 ---
 
-## 2. Bug Crítico Descubierto Durante Verificación
+## 2. Critical Bug Discovered During Verification
 
 > [!CAUTION]
-> Se descubrió un **SyntaxError de regresión** en el archivo built `public/client.js` que impedía la ejecución del cliente.
+> A **regression SyntaxError** was discovered in the built file `public/client.js` that prevented the client from executing.
 
-### 2.1 Descripción del Bug
+### 2.1 Bug Description
 
-**Archivo:** `build.js` → `minifyJS()`  
-**Línea afectada:** `public/client.js:194`  
+**File:** `build.js` → `minifyJS()`
+**Affected line:** `public/client.js:194`
 **Error:** `Uncaught SyntaxError: Invalid or unexpected token`
 
-El minificador custom (`minifyJS`) usaba una regex naïve para eliminar comentarios single-line:
+The custom minifier (`minifyJS`) used a naïve regex to remove single-line comments:
 
 ```diff
 - .replace(/\/\/.*$/gm, '')    // Remove single-line comments
 ```
 
-Esta regex destruía **cualquier** `//` encontrado en una línea, incluyendo los que estaban **dentro de string literals**. El código fuente:
+This regex destroyed **any** `//` found on a line, including those **inside string literals**. The source code:
 
 ```javascript
 ws = new WebSocket(proto + '//' + window.location.host);
 ```
 
-Se convertía en:
+Was converted into:
 
 ```javascript
 ws = new WebSocket(proto + '
 ```
 
-...causando un `SyntaxError` fatal que impedía toda funcionalidad del cliente.
+...causing a fatal `SyntaxError` that prevented all client functionality.
 
-### 2.2 Parche Aplicado
+### 2.2 Applied Patch
 
-Se reemplazó la regex con un **parser character-by-character** que trackea el contexto de strings:
+The regex was replaced with a **character-by-character parser** that tracks string context:
 
 ```javascript
 function minifyJS(code) {
@@ -86,7 +86,7 @@ function minifyJS(code) {
 
 **Commit:** `6a5c657` — `fix(build): string-aware minifier prevents // inside string literals from being stripped`
 
-### 2.3 Verificación Post-Fix
+### 2.3 Post-Fix Verification
 
 ```
 ✅ PASS: SYNTAX: client.js parses OK
@@ -94,71 +94,71 @@ function minifyJS(code) {
 ✅ PASS: SYNTAX: admin-client.js parses OK
 ```
 
-Los tres archivos built pasan `new Function(code)` sin errores de parsing.
+All three built files pass `new Function(code)` without parsing errors.
 
 ---
 
-## 3. Verificación Detallada de Cada Hallazgo
+## 3. Detailed Verification of Each Finding
 
-### 3.1 Fix 1 — Plaintext Token Leakage (CRÍTICO, CVSS 9.8)
+### 3.1 Fix 1 — Plaintext Token Leakage (CRITICAL, CVSS 9.8)
 
-**Vulnerabilidad:** El token criptográfico (semilla para derivar la clave simétrica AES-256-GCM) se enviaba en cleartext dentro de los frames `INIT` y `ASYNC_MSG`, permitiendo a un MITM o servidor comprometido extraer el material entrópico y descifrar todo el tráfico.
+**Vulnerability:** The cryptographic token (seed for deriving the AES-256-GCM symmetric key) was sent in cleartext inside the `INIT` and `ASYNC_MSG` frames, allowing a MITM or compromised server to extract the entropy material and decrypt all traffic.
 
-**Verificación estática (built files):**
+**Static verification (built files):**
 
 ```
 ✅ PASS: FIX 1: INIT frame has no token field
    → type: 'INIT', user: username, data: data.payload, attestKey: data.attestKey
-   
+
 ✅ PASS: FIX 1: ASYNC_MSG frame has no token field
    → type: 'ASYNC_MSG', user: username, payload: data.payload
 ```
 
-**Análisis de superficie:**
-- El campo `token:` fue eliminado de ambos constructores de objetos
-- El token ahora viaja **exclusivamente** dentro del payload RSA-OAEP (cifrado con la clave pública del admin de 4096 bits)
-- Solo el admin puede descifrar el INIT payload con su clave privada para obtener el token
-- El worker recibe el token via `postMessage` (in-process, no sale al wire)
+**Surface analysis:**
+- The `token:` field was removed from both object constructors
+- The token now travels **exclusively** inside the RSA-OAEP payload (encrypted with the admin's 4096-bit public key)
+- Only the admin can decrypt the INIT payload with their private key to obtain the token
+- The worker receives the token via `postMessage` (in-process, it does not go out on the wire)
 
-**Flujo del token post-fix:**
+**Post-fix token flow:**
 ```
 Client (RAM) → Worker.postMessage → Worker (RAM) → deriveKey(token, sessionId) → AES key (non-exportable)
                                   → RSA-OAEP encrypt({token, username, sessionId}) → INIT frame → Server (opaque blob) → Admin
 ```
 
-### 3.2 Fix 2 — Weak Key Derivation Salt (ALTO, CVSS 7.4)
+### 3.2 Fix 2 — Weak Key Derivation Salt (HIGH, CVSS 7.4)
 
-**Vulnerabilidad:** Las funciones `deriveKey()` y `deriveAttestKey()` usaban `username` como salt para PBKDF2. El username es de baja entropía y controlable por el usuario, permitiendo ataques de precomputación (rainbow tables) contra la derivación.
+**Vulnerability:** The `deriveKey()` and `deriveAttestKey()` functions used `username` as the salt for PBKDF2. The username is low-entropy and user-controllable, allowing precomputation attacks (rainbow tables) against the derivation.
 
-**Verificación estática:**
+**Static verification:**
 
 ```
 ✅ PASS: FIX 2: Worker uses sessionId as salt
    → localKey = await deriveKey(d.token, d.sessionId);
-   
+
 ✅ PASS: FIX 2: Worker attestKey uses sessionId
    → attestHmacKey = await deriveAttestKey(d.token, d.sessionId);
-   
+
 ✅ PASS: FIX 2: Admin uses sessionId for deriveKey
    → symmetricKey: await deriveKey(initData.token, initData.sessionId || sessId)
 ```
 
-**Análisis de entropía:**
-| Parámetro | Antes (username) | Después (sessionId) |
+**Entropy analysis:**
+| Parameter | Before (username) | After (sessionId) |
 |-----------|-----------------|---------------------|
-| Fuente | Input del usuario | `crypto.getRandomValues(16 bytes)` |
-| Entropía | ~20-40 bits (nombres predecibles) | 128 bits (CSPRNG) |
-| Formato | String variable | Hex string, siempre 32 chars |
-| Controlable | ✅ Sí (el usuario lo elige) | ❌ No (generado por CSPRNG) |
-| Rainbow table viable | ✅ Sí | ❌ No (2^128 combinaciones) |
+| Source | User input | `crypto.getRandomValues(16 bytes)` |
+| Entropy | ~20-40 bits (predictable names) | 128 bits (CSPRNG) |
+| Format | Variable string | Hex string, always 32 chars |
+| Controllable | ✅ Yes (the user chooses it) | ❌ No (generated by CSPRNG) |
+| Rainbow table viable | ✅ Yes | ❌ No (2^128 combinations) |
 
-**Consistencia verificada:** Worker, client.js y admin-client.js usan el mismo `sessionId` como salt, garantizando que las claves derivadas coincidan para la comunicación simétrica.
+**Verified consistency:** Worker, client.js and admin-client.js use the same `sessionId` as the salt, guaranteeing that the derived keys match for symmetric communication.
 
-### 3.3 Fix 3 — Client-Side Attestation Flaw (CRÍTICO, CVSS 8.5)
+### 3.3 Fix 3 — Client-Side Attestation Flaw (CRITICAL, CVSS 8.5)
 
-**Vulnerabilidad:** El cliente dictaba la frecuencia de attestation y evaluaba sus propias respuestas. Un cliente comprometido podía simplemente saltarse la verificación.
+**Vulnerability:** The client dictated the attestation frequency and evaluated its own responses. A compromised client could simply skip verification.
 
-**Verificación funcional (test en vivo contra el servidor):**
+**Functional verification (live test against the server):**
 
 ```
 ✅ PASS: PoW solved — nonce=8016
@@ -168,7 +168,7 @@ Client (RAM) → Worker.postMessage → Worker (RAM) → deriveKey(token, sessio
 ✅ PASS: 1 failed attestation: connection still alive — Needs 3 failures to disconnect
 ```
 
-**Flujo de attestation verificado:**
+**Verified attestation flow:**
 
 ```mermaid
 sequenceDiagram
@@ -176,19 +176,19 @@ sequenceDiagram
     participant C as Client
     participant W as Worker
 
-    Note over C: INIT con attestKey exportado
+    Note over C: INIT with exported attestKey
     C->>S: INIT { attestKey: base64(HMAC key) }
     S->>S: ws.attestKey = Buffer.from(attestKey, 'base64')
-    
-    loop Cada 30 segundos
+
+    loop Every 30 seconds
         S->>C: ATTEST_CHALLENGE { challenge: randomHex }
         C->>W: postMessage('ATTEST_CHALLENGE')
         W->>C: postMessage('ATTEST_RESPONSE', { signature })
         C->>S: ATTEST_RESPONSE { signature: base64(HMAC) }
         S->>S: timingSafeEqual(expected, actual)
-        alt Firma correcta
+        alt Correct signature
             S->>S: attestFailCount = 0
-        else Firma incorrecta
+        else Incorrect signature
             S->>S: attestFailCount++
             alt attestFailCount >= 3
                 S->>C: ws.close(1008)
@@ -197,15 +197,15 @@ sequenceDiagram
     end
 ```
 
-**Tests realizados:**
-1. ✅ Se envió un `INIT` con `attestKey` exportado (32 bytes HMAC-SHA256)
-2. ✅ El servidor respondió con `ATTEST_CHALLENGE` después de 30 segundos
-3. ✅ Se respondió con HMAC correcto → conexión permanece abierta
-4. ✅ Se esperó segundo challenge → llegó correctamente
-5. ✅ Se envió firma **incorrecta** → servidor incrementó `attestFailCount` pero NO desconectó (requiere 3 fallos)
-6. ✅ `timingSafeEqual` usado para prevenir timing side-channels
+**Tests performed:**
+1. ✅ An `INIT` was sent with an exported `attestKey` (32-byte HMAC-SHA256)
+2. ✅ The server responded with `ATTEST_CHALLENGE` after 30 seconds
+3. ✅ It was answered with the correct HMAC → connection remains open
+4. ✅ A second challenge was awaited → it arrived correctly
+5. ✅ An **incorrect** signature was sent → the server incremented `attestFailCount` but did NOT disconnect (3 failures required)
+6. ✅ `timingSafeEqual` used to prevent timing side-channels
 
-**Verificación estática:**
+**Static verification:**
 
 ```
 ✅ PASS: FIX 3: Client forwards ATTEST_CHALLENGE to worker
@@ -213,11 +213,11 @@ sequenceDiagram
 ✅ PASS: FIX 3: Worker exports attestKey
 ```
 
-### 3.4 Fix 4 — EXIF Metadata Leakage (ALTO, CVSS 6.8)
+### 3.4 Fix 4 — EXIF Metadata Leakage (HIGH, CVSS 6.8)
 
-**Vulnerabilidad:** El admin enviaba archivos JPEG con metadata EXIF intacta (GPS, modelo de dispositivo, software, timestamps), permitiendo de-anonimización del administrador.
+**Vulnerability:** The admin sent JPEG files with intact EXIF metadata (GPS, device model, software, timestamps), allowing de-anonymization of the administrator.
 
-**Verificación estática:**
+**Static verification:**
 
 ```
 ✅ PASS: FIX 4: stripExifData function exists in admin-client
@@ -225,25 +225,25 @@ sequenceDiagram
 ✅ PASS: FIX 4: APP13 (0xED) marker stripped
 ```
 
-**Implementación verificada:**
-- `stripExifData()` parsea la estructura binaria JPEG byte a byte
-- Identifica y **elimina** segmentos `APP1` (marker `0xFFE1` — EXIF/XMP) y `APP13` (marker `0xFFED` — IPTC/Photoshop)
-- Preserva SOI, DQT, DHT, SOF, SOS y todos los segmentos no-metadata
-- Solo se activa para archivos `.jpg`/`.jpeg` (regex: `/\.(jpe?g)$/i`)
-- La sanitización ocurre **antes** del cifrado AES-256-GCM — respetando el modelo Blind Relay
+**Verified implementation:**
+- `stripExifData()` parses the binary JPEG structure byte by byte
+- Identifies and **removes** `APP1` segments (marker `0xFFE1` — EXIF/XMP) and `APP13` (marker `0xFFED` — IPTC/Photoshop)
+- Preserves SOI, DQT, DHT, SOF, SOS and all non-metadata segments
+- Only activates for `.jpg`/`.jpeg` files (regex: `/\.(jpe?g)$/i`)
+- Sanitization occurs **before** AES-256-GCM encryption — respecting the Blind Relay model
 
-### 3.5 Fix 5 — Vault Race Condition (MEDIO)
+### 3.5 Fix 5 — Vault Race Condition (MEDIUM)
 
-**Vulnerabilidad:** Múltiples llamadas concurrentes a `fs.writeFile` sobre `vault.json` generaban corrupción JSON.
+**Vulnerability:** Multiple concurrent calls to `fs.writeFile` on `vault.json` produced JSON corruption.
 
-**Verificación estática:**
+**Static verification:**
 
 ```
 ✅ PASS: FIX 5: vaultMutex defined in server
 ✅ PASS: FIX 5: saveVault uses mutex chain
 ```
 
-**Implementación verificada:**
+**Verified implementation:**
 ```javascript
 let vaultMutex = Promise.resolve();
 function saveVault() {
@@ -254,11 +254,11 @@ function saveVault() {
 }
 ```
 
-El patrón de mutex por promesas encadenadas garantiza que cada escritura se serialice — la N+1 espera a que la N termine antes de ejecutarse.
+The chained-promise mutex pattern guarantees that each write is serialized — the N+1 write waits for the N write to finish before executing.
 
 ---
 
-## 4. Verificación de HTTP Hardening
+## 4. HTTP Hardening Verification
 
 ```
 ✅ PASS: Index page loads — status=200
@@ -272,21 +272,21 @@ El patrón de mutex por promesas encadenadas garantiza que cada escritura se ser
 ✅ PASS: Permissions-Policy present
 ```
 
-| Header | Valor | Propósito |
+| Header | Value | Purpose |
 |--------|-------|-----------|
-| `X-Powered-By` | ❌ Removido | Oculta que es Express.js |
-| `ETag` | ❌ Deshabilitado | Previene cache fingerprinting |
-| `Content-Security-Policy` | `default-src 'self'; ...` | Mitiga XSS, data exfiltration |
-| `X-Frame-Options` | `DENY` | Previene clickjacking |
-| `X-Content-Type-Options` | `nosniff` | Previene MIME sniffing |
-| `Strict-Transport-Security` | `max-age=31536000` | Fuerza HTTPS |
-| `Referrer-Policy` | `no-referrer` | No envía referrer a terceros |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Bloquea APIs sensibles |
-| Error Handler Global | `res.status(500).end()` | No revela paths en errores |
+| `X-Powered-By` | ❌ Removed | Hides that it is Express.js |
+| `ETag` | ❌ Disabled | Prevents cache fingerprinting |
+| `Content-Security-Policy` | `default-src 'self'; ...` | Mitigates XSS, data exfiltration |
+| `X-Frame-Options` | `DENY` | Prevents clickjacking |
+| `X-Content-Type-Options` | `nosniff` | Prevents MIME sniffing |
+| `Strict-Transport-Security` | `max-age=31536000` | Enforces HTTPS |
+| `Referrer-Policy` | `no-referrer` | Does not send referrer to third parties |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Blocks sensitive APIs |
+| Global Error Handler | `res.status(500).end()` | Does not reveal paths in errors |
 
 ---
 
-## 5. Verificación del Protocolo WebSocket
+## 5. WebSocket Protocol Verification
 
 ### 5.1 ECDH Perfect Forward Secrecy
 
@@ -297,15 +297,15 @@ El patrón de mutex por promesas encadenadas garantiza que cada escritura se ser
 ✅ PASS: ECDH handshake completes
 ```
 
-El flujo PFS verifica:
-1. Cliente se conecta via WebSocket
-2. Envía `HANDSHAKE` con `sessionId` (32 bytes hex)
-3. Servidor genera keypair ECDH (P-256) y envía `ECDH_EXCHANGE` con su clave pública (65 bytes = 130 hex chars)
-4. Cliente genera su keypair ECDH y envía `ECDH_CLIENT_KEY`
-5. Ambos derivan un shared secret via Diffie-Hellman sobre curva elíptica
-6. Servidor confirma con `ECDH_COMPLETE { status: 'ok' }`
+The PFS flow verifies:
+1. Client connects via WebSocket
+2. Sends `HANDSHAKE` with `sessionId` (32 hex bytes)
+3. Server generates an ECDH keypair (P-256) and sends `ECDH_EXCHANGE` with its public key (65 bytes = 130 hex chars)
+4. Client generates its ECDH keypair and sends `ECDH_CLIENT_KEY`
+5. Both derive a shared secret via Diffie-Hellman over an elliptic curve
+6. Server confirms with `ECDH_COMPLETE { status: 'ok' }`
 
-### 5.2 Proof of Work Adaptativo
+### 5.2 Adaptive Proof of Work
 
 ```
 ✅ PASS: PoW challenge received — difficulty=16, challenge=ca24b0197a326e8c...
@@ -313,9 +313,9 @@ El flujo PFS verifica:
 ✅ PASS: PoW difficulty <= 24 (max)
 ```
 
-- Dificultad base: 16 bits (conexiones normales)
-- Dificultad máxima: 24 bits (>80% capacidad del servidor)
-- Escalado dinámico basado en `wss.clients.size / MAX_TOTAL_CONN`
+- Base difficulty: 16 bits (normal connections)
+- Maximum difficulty: 24 bits (>80% server capacity)
+- Dynamic scaling based on `wss.clients.size / MAX_TOTAL_CONN`
 
 ### 5.3 Session Governance
 
@@ -324,9 +324,9 @@ El flujo PFS verifica:
 ✅ PASS: 3rd connection rejected (MAX_CONN_PER_ID=2) — readyState=3
 ```
 
-- Máximo 2 conexiones concurrentes por `sessionId`
-- La 3ra conexión es rechazada con `ws.close(1008)`
-- `readyState=3` (CLOSED) confirma la desconexión forzada
+- Maximum 2 concurrent connections per `sessionId`
+- The 3rd connection is rejected with `ws.close(1008)`
+- `readyState=3` (CLOSED) confirms the forced disconnection
 
 ### 5.4 Frame Integrity
 
@@ -335,12 +335,12 @@ El flujo PFS verifica:
 ✅ PASS: Chaff frame (len=0) silently ignored
 ```
 
-- Frames que no son exactamente 4096 bytes son silenciosamente descartados
-- Frames chaff (longitud=0) son ignorados sin error — el sistema de padding funciona correctamente
+- Frames that are not exactly 4096 bytes are silently discarded
+- Chaff frames (length=0) are ignored without error — the padding system works correctly
 
 ---
 
-## 6. Árbol de Commits
+## 6. Commit Tree
 
 ```
 6a5c657 fix(build): string-aware minifier prevents // inside string literals
@@ -354,16 +354,16 @@ a7054d8 security(audit-fix-1+2+3): eliminate token leakage, harden salt entropy,
 
 ---
 
-## 7. Conclusión
+## 7. Conclusion
 
 > [!IMPORTANT]
-> Los 7 hallazgos de la auditoría criptográfica han sido implementados y verificados con éxito mediante 44 tests automatizados que cubren análisis estático, validación de sintaxis, y pruebas funcionales en vivo contra el servidor.
+> The 7 findings of the cryptographic audit have been successfully implemented and verified through 44 automated tests covering static analysis, syntax validation, and live functional tests against the server.
 
-Adicionalmente se descubrió y corrigió un **bug de regresión en el pipeline de build** (`SyntaxError` por minificador naïve) que habría impedido el funcionamiento del cliente en producción.
+Additionally, a **regression bug in the build pipeline** was discovered and fixed (`SyntaxError` from the naïve minifier) that would have prevented the client from working in production.
 
-**Estado final:** 🔒 **IRONCLAD v3.1 — VERIFIED & DEPLOYED**
+**Final state:** 🔒 **IRONCLAD v3.1 — VERIFIED & DEPLOYED**
 
 ---
 
-*Reporte generado automáticamente por la suite de verificación OMEGA v3.1*
+*Report automatically generated by the OMEGA v3.1 verification suite*
 *Test script: `test_audit.js` — 44 assertions, 0 failures*
