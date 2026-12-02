@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": false,
   "license": "GPL-3.0-only",
-  "description": "Protocolo OMEGA Encrypted Ephemeral Relay — Zero-Knowledge Terminal",
+  "description": "OMEGA Protocol encrypted ephemeral relay — zero-knowledge terminal",
   "bin": {
     "omega": "./omega.js"
   },

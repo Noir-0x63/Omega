@@ -8,96 +8,96 @@
 \usepackage{titlesec}
 \geometry{top=2.5cm, bottom=2.5cm, left=3cm, right=3cm}
 
-\title{\textbf{\Huge{Reporte de Auditoría Criptográfica Ofensiva y Red Teaming}}}
-\author{Noir0x63 - Auditoría de Grado Militar}
+\title{\textbf{\Huge{Offensive Cryptographic Audit and Red Teaming Report}}}
+\author{Noir0x63 - Military-Grade Audit}
 \date{\today}
 
 \begin{document}
 
 \maketitle
 
-\section{Introducción}
-El presente reporte detalla la evaluación estricta de seguridad bajo una mentalidad de \textbf{Zero Trust} sobre el Protocolo OMEGA (Omega Protocol). Se analizaron las implementaciones del cifrado \textit{End-to-End} (E2EE), el intercambio de claves, las políticas de persistencia, controles de acceso, y mecanismos de atestación del sistema.
+\section{Introduction}
+This report details the strict security evaluation under a \textbf{Zero Trust} mindset of the OMEGA Protocol (Omega Protocol). The implementations of \textit{End-to-End} encryption (E2EE), key exchange, persistence policies, access controls, and attestation mechanisms of the system were analyzed.
 
-El sistema evaluado opera como un relevo ciego (Blind Relay) sobre un Hidden Service de Tor, y emplea algoritmos de la WebCrypto API para aislar el proceso criptográfico de ataques de \textit{Supply Chain}.
+The evaluated system operates as a blind relay (Blind Relay) over a Tor Hidden Service, and employs WebCrypto API algorithms to isolate the cryptographic process from \textit{Supply Chain} attacks.
 
-\section{Descripción General del Protocolo}
-El Protocolo OMEGA se orquesta en una topología E2EE donde el servidor Express.js/Node.js actúa como nodo de conmutación.
+\section{General Description of the Protocol}
+The OMEGA Protocol is orchestrated in an E2EE topology where the Express.js/Node.js server acts as a switching node.
 \begin{itemize}
-    \item \textbf{Cifrado Simétrico}: Los mensajes se cifran en AES-256-GCM.
-    \item \textbf{Derivación de Claves}: PBKDF2 se utiliza para transformar material entrópico (token y sal) en material criptográfico simétrico.
-    \item \textbf{PFS (Perfect Forward Secrecy)}: Intercambio efímero mediante curvas elípticas (ECDH P-256).
-    \item \textbf{Autenticación del Administrador}: Las firmas RSA-PSS garantizan el origen del contenido de control.
+    \item \textbf{Symmetric Encryption}: Messages are encrypted with AES-256-GCM.
+    \item \textbf{Key Derivation}: PBKDF2 is used to transform entropy material (token and salt) into symmetric cryptographic material.
+    \item \textbf{PFS (Perfect Forward Secrecy)}: Ephemeral exchange via elliptic curves (ECDH P-256).
+    \item \textbf{Administrator Authentication}: RSA-PSS signatures guarantee the origin of the control content.
 \end{itemize}
 
-\section{Metodología de Auditoría}
-Se asumió la inexistencia de controles de seguridad infalibles. El proceso incluyó:
+\section{Audit Methodology}
+The non-existence of infallible security controls was assumed. The process included:
 \begin{enumerate}
-    \item \textbf{Análisis Estático (SAST)}: Identificación de patrones vulnerables, mal uso de primitivas criptográficas y fugas de entropía, priorizando vectores MITM, oráculos de padding y canales laterales.
-    \item \textbf{Revisión de Flujo Lógico y Estados (State Machine Analysis)}: Búsqueda de inyecciones, ataques de repetición y rotaciones inseguras.
-    \item \textbf{Manejo de Errores y Entorno (Environment/Hardening review)}: Evaluación de la resiliencia a denegaciones de servicio y des-anonimización (DPI).
+    \item \textbf{Static Analysis (SAST)}: Identification of vulnerable patterns, misuse of cryptographic primitives and entropy leaks, prioritizing MITM vectors, padding oracles and side channels.
+    \item \textbf{Logical Flow and State Review (State Machine Analysis)}: Search for injections, replay attacks and insecure rotations.
+    \item \textbf{Error and Environment Handling (Environment/Hardening review)}: Evaluation of resilience to denial of service and de-anonymization (DPI).
 \end{enumerate}
 
-\section{Hallazgos Críticos y Mitigaciones}
+\section{Critical Findings and Mitigations}
 
-\subsection{1. Fuga de Material Entrópico en Texto Claro (Plaintext Leakage)}
-\textbf{DICTAMEN}: \textcolor{red}{\textbf{CRÍTICO}}\\
-\textbf{VULNERABILIDAD DESCUBIERTA}: El token generado en la interfaz (que actúa como semilla criptográfica) se enviaba sin cifrar al servidor en las cargas útiles \texttt{INIT} y \texttt{ASYNC\_MSG}. \\
-\textbf{VECTOR DE EXPLOTACIÓN (PoC)}: Un atacante posicionado como MITM o un servidor comprometido observa la trama \texttt{\{"type": "INIT", "token": "..."\}}. Al recuperar el token, el atacante puede derivar la clave simétrica y descifrar el tráfico histórico del usuario.\\
-\textbf{IMPACTO}: CVSS 9.8. Compromiso total de la Confidencialidad e Integridad de la sesión.\\
-\textbf{EL PARCHE}:
+\subsection{1. Plaintext Entropy Material Leakage (Plaintext Leakage)}
+\textbf{VERDICT}: \textcolor{red}{\textbf{CRITICAL}}\\
+\textbf{VULNERABILITY DISCOVERED}: The token generated in the interface (which acts as a cryptographic seed) was sent unencrypted to the server in the \texttt{INIT} and \texttt{ASYNC\_MSG} payloads. \\
+\textbf{EXPLOITATION VECTOR (PoC)}: An attacker positioned as a MITM or a compromised server observes the frame \texttt{\{"type": "INIT", "token": "..."\}}. Upon recovering the token, the attacker can derive the symmetric key and decrypt the user's historical traffic.\\
+\textbf{IMPACT}: CVSS 9.8. Total compromise of the Confidentiality and Integrity of the session.\\
+\textbf{THE PATCH}:
 \begin{lstlisting}[language=JavaScript]
-// client.js - Antes:
+// client.js - Before:
 const initObj = { type: 'INIT', user: username, token: userToken,
 data: data.payload };
-// client.js - Despues:
+// client.js - After:
 const initObj = { type: 'INIT', user: username, data: data.payload };
 \end{lstlisting}
-\textbf{JUSTIFICACIÓN}: El token ahora reside y se consume estrictamente del lado del cliente, previniendo su fuga en canales no asegurados.
+\textbf{RATIONALE}: The token now resides and is consumed strictly on the client side, preventing its leakage over unsecured channels.
 
-\subsection{2. Debilidad Estructural en el Salting (Weak Key Derivation)}
-\textbf{DICTAMEN}: \textcolor{orange}{\textbf{ALTO}}\\
-\textbf{VULNERABILIDAD DESCUBIERTA}: Las funciones \texttt{deriveKey} y \texttt{deriveAttestKey} usaban el \texttt{username} (datos de baja entropía y controlables por el usuario) como \textit{salt} para derivar las claves. Esto debilita severamente el PBKDF2 contra precomputación o ataques de diccionario (Rainbow tables).\\
-\textbf{VECTOR DE EXPLOTACIÓN}: Un atacante extrae el token del flujo comprometido o un volcado y ataca el PBKDF2 precalculado, ya que el username es comúnmente predecible.\\
-\textbf{IMPACTO}: CVSS 7.4. Posible compromiso a mediano/largo plazo de Confidencialidad.\\
-\textbf{EL PARCHE}: Se modificó \texttt{omega-worker.js} y el flujo del cliente para usar \texttt{sessionId} (32 bytes Hex de alta entropía) como el Salt.
+\subsection{2. Structural Weakness in Salting (Weak Key Derivation)}
+\textbf{VERDICT}: \textcolor{orange}{\textbf{HIGH}}\\
+\textbf{VULNERABILITY DISCOVERED}: The \texttt{deriveKey} and \texttt{deriveAttestKey} functions used the \texttt{username} (low-entropy, user-controllable data) as the \textit{salt} to derive the keys. This severely weakens PBKDF2 against precomputation or dictionary attacks (Rainbow tables).\\
+\textbf{EXPLOITATION VECTOR}: An attacker extracts the token from the compromised flow or a dump and attacks the precomputed PBKDF2, since the username is commonly predictable.\\
+\textbf{IMPACT}: CVSS 7.4. Possible medium/long-term compromise of Confidentiality.\\
+\textbf{THE PATCH}: \texttt{omega-worker.js} and the client flow were modified to use \texttt{sessionId} (32 high-entropy Hex bytes) as the Salt.
 \begin{lstlisting}[language=JavaScript]
 // omega-worker.js
 localKey = await deriveKey(d.token, d.sessionId);
 \end{lstlisting}
-\textbf{JUSTIFICACIÓN}: Al atar el salt al ID criptográfico de la sesión (\texttt{sessionId}), cada derivación es completamente ortogonal, incrementando el esfuerzo requerido para ataques Offline a límites de inviabilidad.
+\textbf{RATIONALE}: By binding the salt to the session's cryptographic ID (\texttt{sessionId}), each derivation is completely orthogonal, increasing the effort required for Offline attacks to infeasibility limits.
 
-\subsection{3. Falla Estructural de Atestación (Client-Side Attestation Flaw)}
-\textbf{DICTAMEN}: \textcolor{red}{\textbf{CRÍTICO}}\\
-\textbf{VULNERABILIDAD DESCUBIERTA}: El cliente dictaba la frecuencia y evaluaba sus propias pruebas de trabajo o desafíos (Attestation Challenge). Un cliente comprometido o parcheado podría evitar desconectarse simplemente simulando respuestas exitosas.\\
-\textbf{VECTOR DE EXPLOTACIÓN}: Un script manipulado salta la línea \texttt{if (ws) ws.close(1008); worker.terminate();}. El atacante ahora tiene permanencia ilimitada y capacidad de inundar (DoS) el servidor sin ser verificado.\\
-\textbf{IMPACTO}: CVSS 8.5. Compromiso Crítico de Autenticidad e Integridad del sistema.\\
-\textbf{EL PARCHE}: La orquestación del \textit{Challenge} se mudó al servidor.
+\subsection{3. Structural Attestation Failure (Client-Side Attestation Flaw)}
+\textbf{VERDICT}: \textcolor{red}{\textbf{CRITICAL}}\\
+\textbf{VULNERABILITY DISCOVERED}: The client dictated the frequency and evaluated its own proof-of-work or challenges (Attestation Challenge). A compromised or patched client could avoid disconnection simply by simulating successful responses.\\
+\textbf{EXPLOITATION VECTOR}: A manipulated script skips the line \texttt{if (ws) ws.close(1008); worker.terminate();}. The attacker now has unlimited persistence and the ability to flood (DoS) the server without being verified.\\
+\textbf{IMPACT}: CVSS 8.5. Critical compromise of the system's Authenticity and Integrity.\\
+\textbf{THE PATCH}: The orchestration of the \textit{Challenge} was moved to the server.
 \begin{lstlisting}[language=JavaScript]
 // server.js
 const expectedSig = crypto.createHmac('sha256', ws.attestKey)
     .update(ws.attestChallenge).digest();
-// Si la firma no cuadra, desconecta.
+// If the signature does not match, disconnect.
 if (expectedSig.length !== actualSig.length ||
     !crypto.timingSafeEqual(expectedSig, actualSig)) {
     return ws.close(1008);
 }
 \end{lstlisting}
-\textbf{JUSTIFICACIÓN}: La confianza reside en el servidor. El cliente exporta la clave al \texttt{INIT} y posteriormente es forzado por el servidor a probar que su lógica interna criptográfica (El Worker) sigue intacto cada ciclo, mitigando la evasión de reglas.
+\textbf{RATIONALE}: Trust resides on the server. The client exports the key in the \texttt{INIT} and is subsequently forced by the server to prove that its internal cryptographic logic (The Worker) remains intact every cycle, mitigating rule evasion.
 
-\subsection{4. Fuga de Metadatos en Transferencias E2EE}
-\textbf{DICTAMEN}: \textcolor{orange}{\textbf{ALTO}}\\
-\textbf{VULNERABILIDAD DESCUBIERTA}: El cliente administrativo cifraba archivos binarios (e.g. imágenes JPEG) y los propagaba sin previa sanitización. El servidor (Blind Relay) no podía limpiarlos porque estaban encriptados.\\
-\textbf{VECTOR DE EXPLOTACIÓN}: Un usuario malicioso decodifica un archivo proveniente del Administrador y extrae datos EXIF (GPS, Marca del dispositivo).\\
-\textbf{IMPACTO}: CVSS 6.8. Falla crítica en la Política de Cero Rastro (Des-anonimización de la infraestructura o Administrador).\\
-\textbf{EL PARCHE}:
-Se implementó un \textit{Stripper} manual en \texttt{admin-client.js} que extrae los segmentos \texttt{APP1} (Exif) y \texttt{APP13} (IPTC) antes de iniciar el cifrado AES.
-\textbf{JUSTIFICACIÓN}: La sanitización debe hacerse antes del canal seguro. Se respeta el diseño E2EE al mismo tiempo que se limpia la entropía no deseada.
+\subsection{4. Metadata Leakage in E2EE Transfers}
+\textbf{VERDICT}: \textcolor{orange}{\textbf{HIGH}}\\
+\textbf{VULNERABILITY DISCOVERED}: The administrative client encrypted binary files (e.g. JPEG images) and propagated them without prior sanitization. The server (Blind Relay) could not clean them because they were encrypted.\\
+\textbf{EXPLOITATION VECTOR}: A malicious user decodes a file originating from the Administrator and extracts EXIF data (GPS, device Brand).\\
+\textbf{IMPACT}: CVSS 6.8. Critical failure in the Zero-Trace Policy (De-anonymization of the infrastructure or Administrator).\\
+\textbf{THE PATCH}:
+A manual \textit{Stripper} was implemented in \texttt{admin-client.js} that extracts the \texttt{APP1} (Exif) and \texttt{APP13} (IPTC) segments before starting the AES encryption.
+\textbf{RATIONALE}: Sanitization must be done before the secure channel. The E2EE design is respected while unwanted entropy is cleaned.
 
-\subsection{5. Condición de Carrera en el Vault (Race Condition / JSON Corruption)}
-\textbf{DICTAMEN}: \textcolor{orange}{\textbf{MEDIO}}\\
-\textbf{VULNERABILIDAD DESCUBIERTA}: Múltiples asíncronas operaciones \texttt{fs.writeFile} hacia \texttt{vault.json} generaban corrupción al sobre-escribirse.\\
-\textbf{EL PARCHE}: Mutex con promesas encadenadas.
+\subsection{5. Race Condition in the Vault (Race Condition / JSON Corruption)}
+\textbf{VERDICT}: \textcolor{orange}{\textbf{MEDIUM}}\\
+\textbf{VULNERABILITY DISCOVERED}: Multiple asynchronous \texttt{fs.writeFile} operations to \texttt{vault.json} produced corruption when overwriting each other.\\
+\textbf{THE PATCH}: Mutex with chained promises.
 \begin{lstlisting}[language=JavaScript]
 let vaultMutex = Promise.resolve();
 function saveVault() {
@@ -108,15 +108,15 @@ function saveVault() {
 }
 \end{lstlisting}
 
-\section{Hardening Aplicado}
+\section{Applied Hardening}
 \begin{itemize}
-    \item \textbf{Manejo de Errores Global}: Añadido en Express para prevenir revelación de rutas (\textit{Path disclosure}).
-    \item \textbf{Ofuscación de Framework}: Activación de \texttt{app.disable('x-powered-by')}, desactivación de ETags.
-    \item \textbf{Anti-Fingerprinting de Sesiones}: Intercepción de las cabeceras \texttt{Set-Cookie} para cambiar por ejemplo \texttt{connect.sid} por un \texttt{session\_id} genérico.
-    \item \textbf{Rate Limiting}: Adaptado para usar buckets globales en lugar de IPs que siempre serían locales (Tor).
-    \item \textbf{Hardening OS-level}: Script preparado para \texttt{nftables} (Network Kill-Switch) y sincronización temporal con sdwdate/htpdate.
+    \item \textbf{Global Error Handling}: Added in Express to prevent route disclosure (\textit{Path disclosure}).
+    \item \textbf{Framework Obfuscation}: Activation of \texttt{app.disable('x-powered-by')}, disabling of ETags.
+    \item \textbf{Anti-Fingerprinting of Sessions}: Interception of \texttt{Set-Cookie} headers to change, for example, \texttt{connect.sid} for a generic \texttt{session\_id}.
+    \item \textbf{Rate Limiting}: Adapted to use global buckets instead of IPs that would always be local (Tor).
+    \item \textbf{OS-level Hardening}: Script prepared for \texttt{nftables} (Network Kill-Switch) and time synchronization with sdwdate/htpdate.
 \end{itemize}
 
-\section{Conclusión}
-El sistema fue rigurosamente parcheado a un estado \textbf{Ironclad}. Las medidas aseguran la efimeridad del sistema, la mitigación de vectores MITM, DoS asimétricos, y la total adherencia a la filosofía Zero-Trust. No se insertaron vulnerabilidades de regresión durante el despliegue de parches.
+\section{Conclusion}
+The system was rigorously patched to an \textbf{Ironclad} state. The measures ensure the ephemerality of the system, the mitigation of MITM vectors, asymmetric DoS, and full adherence to the Zero-Trust philosophy. No regression vulnerabilities were introduced during the deployment of patches.
 \end{document}

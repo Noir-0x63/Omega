@@ -15,10 +15,10 @@
 \titleformat{\section}{\large\bfseries\color{black}}{\thesection}{1em}{}[\titlerule]
 \titleformat{\subsection}{\normalsize\bfseries\color{darkgray}}{\thesubsection}{1em}{}
 
-\title{\textbf{Auditoría de Seguridad Ofensiva y Análisis de Arquitectura Criptográfica}\\
-\large Protocolo E2EE-OMEGA v3.1}
+\title{\textbf{Offensive Security Audit and Cryptographic Architecture Analysis}\\
+\large E2EE-OMEGA Protocol v3.1}
 \author{Eduardo ``Noir0x63'' Camarillo\\
-\textit{Investigador de Vulnerabilidades y Criptografía Aplicada}}
+\textit{Vulnerability and Applied Cryptography Researcher}}
 \date{\today}
 
 \begin{document}
@@ -26,76 +26,76 @@
 \maketitle
 
 \begin{abstract}
-El presente documento expone los resultados de un escrutinio técnico implacable sobre la canalización criptográfica y la arquitectura de aislamiento del Protocolo E2EE-OMEGA v3.1. Bajo una postura de confianza cero (Zero Trust) y asumiendo un modelo de amenaza de nivel Estado-Nación, el análisis secuencial estricto reveló fallas estructurales críticas que comprometen las garantías de Secreto Hacia Adelante (Perfect Forward Secrecy), la integridad de la atestación de clientes y la disponibilidad asimétrica del sistema. 
+This document presents the results of a relentless technical scrutiny of the cryptographic pipeline and isolation architecture of the E2EE-OMEGA Protocol v3.1. Under a zero-trust posture and assuming a Nation-State threat model, the strict sequential analysis revealed critical structural flaws that compromise the guarantees of Perfect Forward Secrecy, the integrity of client attestation and the asymmetric availability of the system.
 \end{abstract}
 
-\section{Metodología de Evaluación}
-La auditoría se ejecutó mediante un análisis algorítmico y matemático sobre las rutinas de WebCrypto API y la máquina virtual V8. No se admitieron axiomas ni supuestos de seguridad operacionales que no estuvieran matemáticamente respaldados por el código fuente. Se priorizó la búsqueda de colisiones entrópicas, fugas de canales laterales y degradación silenciosa de primitivas.
+\section{Evaluation Methodology}
+The audit was executed through an algorithmic and mathematical analysis of the WebCrypto API routines and the V8 virtual machine. No operational security axioms or assumptions were admitted unless they were mathematically supported by the source code. Priority was given to the search for entropy collisions, side-channel leaks and silent degradation of primitives.
 
-\section{Hallazgo I: Falso Secreto Hacia Adelante (PFS Theater) por Fuga de Entropía Efímera}
-\textbf{Severidad:} CRÍTICA (CVSS: 9.1)\\
-\textbf{Módulo Afectado:} \texttt{src/omega-worker.js} y \texttt{src/admin-client.js}
+\section{Finding I: Fake Forward Secrecy (PFS Theater) due to Ephemeral Entropy Leakage}
+\textbf{Severity:} CRITICAL (CVSS: 9.1)\\
+\textbf{Affected Module:} \texttt{src/omega-worker.js} and \texttt{src/admin-client.js}
 
-\subsection{Descripción del Vector de Ataque}
-La arquitectura ostenta proporcionar Secreto Hacia Adelante mediante la inclusión de una Función de Derivación de Claves (KDF) de dos etapas (PBKDF2 iterado seguido de HKDF) con una semilla ECDH efímera. Sin embargo, la implementación traiciona esta premisa al realizar el intercambio ECDH contra el servidor, para luego encapsular el secreto resultante (\texttt{ecdhSecret}) dentro del payload \texttt{INIT}, el cual es cifrado con la llave pública RSA estática del administrador.
+\subsection{Description of the Attack Vector}
+The architecture claims to provide Forward Secrecy through the inclusion of a two-stage Key Derivation Function (KDF) (iterated PBKDF2 followed by HKDF) with an ephemeral ECDH seed. However, the implementation betrays this premise by performing the ECDH exchange against the server and then encapsulating the resulting secret (\texttt{ecdhSecret}) inside the \texttt{INIT} payload, which is encrypted with the administrator's static RSA public key.
 
-Este diseño muta una arquitectura PFS en un esquema clásico de transporte de claves (Key Transport) vulnerable a captura forense. Si un adversario intercepta el tráfico enrutado sobre Tor y en el futuro logra comprometer la clave RSA-4096 del operador, el atacante podrá descifrar el paquete \texttt{INIT}, extraer tanto el token determinista como el supuesto secreto efímero, y re-derivar retroactivamente las claves de sesión AES-256-GCM, comprometiendo todo el historial de la sesión.
+This design mutates a PFS architecture into a classic Key Transport scheme vulnerable to forensic capture. If an adversary intercepts the traffic routed over Tor and in the future manages to compromise the operator's RSA-4096 key, the attacker will be able to decrypt the \texttt{INIT} packet, extract both the deterministic token and the supposed ephemeral secret, and retroactively re-derive the AES-256-GCM session keys, compromising the entire session history.
 
-\subsection{Plan de Remediación}
-Desacoplar el rol de intercambio criptográfico del servidor Node.js. El intercambio de llaves efímeras de la curva P-256 debe orquestarse directamente de extremo a extremo (E2E) entre el cliente y el administrador. El servidor actuará como un relé ciego, operando sin visibilidad sobre el material criptográfico efímero, asegurando que las llaves nunca persistan ni sean envueltas por criptografía asimétrica estática.
+\subsection{Remediation Plan}
+Decouple the cryptographic exchange role from the Node.js server. The ephemeral key exchange of the P-256 curve must be orchestrated directly end-to-end (E2E) between the client and the administrator. The server will act as a blind relay, operating without visibility into the ephemeral cryptographic material, ensuring that keys never persist or are wrapped by static asymmetric cryptography.
 
-\section{Hallazgo II: Spoofing Trivial de Atestación de Integridad}
-\textbf{Severidad:} ALTA (CVSS: 8.2)\\
-\textbf{Módulo Afectado:} \texttt{src/server.js} (Validación de \texttt{ATTEST\_RESPONSE})
+\section{Finding II: Trivial Spoofing of Integrity Attestation}
+\textbf{Severity:} HIGH (CVSS: 8.2)\\
+\textbf{Affected Module:} \texttt{src/server.js} (Validation of \texttt{ATTEST\_RESPONSE})
 
-\subsection{Descripción del Vector de Ataque}
-El servidor busca garantizar que el cliente ejecuta código no modificado emitiendo desafíos criptográficos (\texttt{ATTEST\_CHALLENGE}) a firmar con ECDSA. La debilidad sistémica yace en la ausencia de un ancla de confianza (Trust Anchor). El servidor acepta arbitrariamente la clave pública de atestación (\texttt{attestKey}) proporcionada por el cliente durante su inicialización. Un agente malicioso puede inyectar su propio par de claves asimétricas en la memoria y firmar exitosamente los desafíos, engañando al servidor y eludiendo por completo la garantía de integridad operacional.
+\subsection{Description of the Attack Vector}
+The server seeks to ensure that the client executes unmodified code by issuing cryptographic challenges (\texttt{ATTEST\_CHALLENGE}) to be signed with ECDSA. The systemic weakness lies in the absence of a Trust Anchor. The server arbitrarily accepts the attestation public key (\texttt{attestKey}) provided by the client during its initialization. A malicious agent can inject its own asymmetric key pair into memory and successfully sign the challenges, deceiving the server and completely bypassing the operational integrity guarantee.
 
-\subsection{Plan de Remediación}
-La atestación por software puro en entornos interpretados es inherentemente falible frente a clientes maliciosos. Se recomienda descontinuar este mecanismo para reducir la superficie de ataque o migrar a una arquitectura de atestación respaldada por hardware mediante el estándar FIDO2/WebAuthn.
+\subsection{Remediation Plan}
+Pure software attestation in interpreted environments is inherently fallible against malicious clients. It is recommended to discontinue this mechanism to reduce the attack surface or to migrate to a hardware-backed attestation architecture using the FIDO2/WebAuthn standard.
 
-\section{Hallazgo III: Denegación de Servicio (DoS) Asimétrica}
-\textbf{Severidad:} ALTA (CVSS: 7.5)\\
-\textbf{Módulo Afectado:} Lógica de control de sockets en \texttt{server.js}
+\section{Finding III: Asymmetric Denial of Service (DoS)}
+\textbf{Severity:} HIGH (CVSS: 7.5)\\
+\textbf{Affected Module:} Socket control logic in \texttt{server.js}
 
-\subsection{Descripción del Vector de Ataque}
-La mitigación frente a ataques de red mediante Prueba de Trabajo Adaptativa (PoW) fue posicionada incorrectamente a nivel de aplicación, específicamente posterior a la negociación WebSocket (Upgrade) y controlada bajo el límite estricto de \texttt{MAX\_TOTAL\_CONN = 500}. Un atacante puede instanciar de forma paralela 500 conexiones HTTP y mantener los sockets abiertos hasta que expiren por el temporizador \texttt{HANDSHAKE\_TIMEOUT} (20 segundos). Esto ahoga el pool de conexiones del servidor asimétricamente, bloqueando el acceso al administrador sin incurrir en el costo computacional del PoW.
+\subsection{Description of the Attack Vector}
+The mitigation against network attacks through Adaptive Proof of Work (PoW) was incorrectly positioned at the application layer, specifically after the WebSocket negotiation (Upgrade) and controlled under the strict limit of \texttt{MAX\_TOTAL\_CONN = 500}. An attacker can instantiate 500 HTTP connections in parallel and keep the sockets open until they expire due to the \texttt{HANDSHAKE\_TIMEOUT} timer (20 seconds). This asymmetrically drowns the server's connection pool, blocking the administrator's access without incurring the computational cost of the PoW.
 
-\subsection{Plan de Remediación}
-Reubicar la barrera PoW a la fase de pre-autenticación. Se debe integrar un desafío criptográfico estático sobre las cabeceras de la petición HTTP antes de aprobar la transición del socket a WebSocket. Alternativamente, la configuración de \texttt{HiddenServicePoW} provista nativamente por Tor v3 es el estándar de oro para blindar el daemon de Node.js.
+\subsection{Remediation Plan}
+Relocate the PoW barrier to the pre-authentication phase. A static cryptographic challenge on the HTTP request headers must be integrated before approving the socket's transition to WebSocket. Alternatively, the \texttt{HiddenServicePoW} configuration provided natively by Tor v3 is the gold standard for shielding the Node.js daemon.
 
-\section{Hallazgo IV: Violación del Aislamiento Criptográfico en Memoria (V8 Heap)}
-\textbf{Severidad:} MEDIA (CVSS: 4.0)\\
-\textbf{Módulo Afectado:} Operaciones de descifrado DOM en clientes.
+\section{Finding IV: Violation of Cryptographic Memory Isolation (V8 Heap)}
+\textbf{Severity:} MEDIUM (CVSS: 4.0)\\
+\textbf{Affected Module:} DOM decryption operations on clients.
 
-\subsection{Descripción del Vector de Ataque}
-El requerimiento estricto de "Zero-Persistence" es quebrantado mecánicamente por el motor JavaScript subyacente. A pesar de los esfuerzos programáticos de sobrescribir memoria invocando \texttt{decBuf.fill(0)}, la decodificación de secuencias UTF-8 genera constructos de tipo \texttt{String} que son alojados de manera inmutable en la memoria Heap. Estos fragmentos en texto plano sobreviven indefinidamente hasta que el Garbage Collector interviene, haciéndolos susceptibles a exfiltración forense o de intercambio de páginas (Swap) a disco físico.
+\subsection{Description of the Attack Vector}
+The strict "Zero-Persistence" requirement is mechanically broken by the underlying JavaScript engine. Despite programmatic efforts to overwrite memory by invoking \texttt{decBuf.fill(0)}, the decoding of UTF-8 sequences generates \texttt{String} constructs that are immutably allocated in Heap memory. These plaintext fragments survive indefinitely until the Garbage Collector intervenes, making them susceptible to forensic exfiltration or page swapping (Swap) to physical disk.
 
-\subsection{Plan de Remediación}
-Asumir la limitación estructural de las arquitecturas web. Se requiere la supresión técnica de la memoria virtual (Swap) en el entorno host del administrador e implementación de manipulación pura sobre \texttt{TypedArrays} para minimizar ventanas de exposición en RAM.
+\subsection{Remediation Plan}
+Assume the structural limitation of web architectures. Technical suppression of virtual memory (Swap) is required in the administrator's host environment, along with implementation of pure manipulation over \texttt{TypedArrays} to minimize exposure windows in RAM.
 
-\section{Hallazgo V: Reutilización de Primitivas RSA (Confusión de Dominio)}
-\textbf{Severidad:} MEDIA (CVSS: 5.8)\\
-\textbf{Módulo Afectado:} \texttt{src/admin-client.js} (L24-L25) e importación de llaves.
+\section{Finding V: Reuse of RSA Primitives (Domain Confusion)}
+\textbf{Severity:} MEDIUM (CVSS: 5.8)\\
+\textbf{Affected Module:} \texttt{src/admin-client.js} (L24-L25) and key import.
 
-\subsection{Descripción del Vector de Ataque}
-El sistema importa y utiliza el mismo par de claves RSA-4096 para dos propósitos criptográficos divergentes: cifrado asimétrico (\texttt{RSA-OAEP}) y firma digital (\texttt{RSA-PSS}). Aunque los esquemas modernos de relleno (padding) como OAEP y PSS están diseñados para ser robustos frente a colisiones, la reutilización de material clave es una violación de los principios de diseño de protocolos seguros. 
+\subsection{Description of the Attack Vector}
+The system imports and uses the same RSA-4096 key pair for two divergent cryptographic purposes: asymmetric encryption (\texttt{RSA-OAEP}) and digital signature (\texttt{RSA-PSS}). Although modern padding schemes such as OAEP and PSS are designed to be robust against collisions, the reuse of key material is a violation of secure protocol design principles.
 
-En un escenario de ataque de confusión de protocolo, un adversario podría intentar forzar al administrador a firmar un mensaje que, bajo otra interpretación, sea un bloque de datos válido para el esquema de cifrado. Esto reduce la "defensa en profundidad" y expone al sistema a ataques de oráculo si alguna de las implementaciones de la WebCrypto API presentara debilidades en el aislamiento de contextos de uso.
+In a protocol confusion attack scenario, an adversary could attempt to force the administrator to sign a message that, under another interpretation, is a valid data block for the encryption scheme. This reduces "defense in depth" and exposes the system to oracle attacks if any of the WebCrypto API implementations were to present weaknesses in the isolation of usage contexts.
 
-\subsection{Plan de Remediación}
-Segregar las identidades criptográficas. Se deben generar y mantener dos pares de llaves RSA independientes: una llave de \textit{Identity/Signing} (PSS) para la autenticación del administrador y una llave de \textit{Exchange/Encryption} (OAEP) exclusivamente para el desempaquetado de secretos de sesión.
+\subsection{Remediation Plan}
+Segregate the cryptographic identities. Two independent RSA key pairs must be generated and maintained: an \textit{Identity/Signing} (PSS) key for administrator authentication and an \textit{Exchange/Encryption} (OAEP) key exclusively for the unwrapping of session secrets.
 
-\section{Conclusión}
-El Protocolo E2EE-OMEGA demuestra un entendimiento sofisticado de defensas contra el análisis de tráfico y encapsulamiento. Sin embargo, en el dominio de las arquitecturas "Zero Trust", el diablo reside en las transiciones de estado y el aislamiento de primitivas. La transmisión de entropía efímera bajo envolturas asimétricas estáticas y la reutilización de claves RSA destruyen las propiedades de negabilidad y secreto hacia adelante.
+\section{Conclusion}
+The E2EE-OMEGA Protocol demonstrates a sophisticated understanding of defenses against traffic analysis and encapsulation. However, in the domain of "Zero Trust" architectures, the devil resides in state transitions and the isolation of primitives. The transmission of ephemeral entropy under static asymmetric wrappings and the reuse of RSA keys destroy the properties of deniability and forward secrecy.
 
-La implementación rigurosa de las remediaciones delineadas en este informe, especialmente la transición hacia un modelo de intercambio de llaves puramente efímero y segregado, es el único camino viable para estabilizar las garantías criptográficas frente a adversarios informados y persistentes.
+The rigorous implementation of the remediations outlined in this report, especially the transition toward a purely ephemeral and segregated key exchange model, is the only viable path to stabilize the cryptographic guarantees against informed and persistent adversaries.
 
 \vspace{2cm}
 \begin{flushright}
 \textbf{Eduardo ``Noir0x63'' Camarillo}\\
-\textit{Firma Electrónica Autorizada}\\
-Auditor Principal, Investigador Zero-Day
+\textit{Authorized Electronic Signature}\\
+Principal Auditor, Zero-Day Researcher
 \end{flushright}
 
 \end{document}

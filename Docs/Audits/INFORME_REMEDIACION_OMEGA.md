@@ -1,217 +1,217 @@
-# Informe de Remediación de Seguridad — Protocolo OMEGA v1.0
+# Security Remediation Report — OMEGA Protocol v1.0
 
-**Clasificación:** Confidencial — Solo Operador  
-**Versión:** 1.0 Final  
-**Fecha:** 2026-08-12  
-**Auditor de remediación:** Antigravity Security Engineering  
-**Base metodológica:** E-SWE v2.0 · OWASP ASVS v4.0 · SEI CERT · ISO/IEC 25010  
-**Entradas:** Plan de Remediación v2.0 (12 hallazgos: H1–H3, M1–M5, L1–L6, AD-1/3/4/5, I1–I5, F1, C1–C2)
+**Classification:** Confidential — Operator Only  
+**Version:** 1.0 Final  
+**Date:** 2026-08-12  
+**Remediation auditor:** Antigravity Security Engineering  
+**Methodological basis:** E-SWE v2.0 · OWASP ASVS v4.0 · SEI CERT · ISO/IEC 25010  
+**Inputs:** Remediation Plan v2.0 (12 findings: H1–H3, M1–M5, L1–L6, AD-1/3/4/5, I1–I5, F1, C1–C2)
 
 ---
 
-## 1. Resumen Ejecutivo
+## 1. Executive Summary
 
-Se ejecutó la remediación completa del relay E2EE **OMEGA** conforme al plan aprobado. Los **10 paquetes de remediación** (P1–P10) fueron implementados, verificados sintácticamente y validados mediante build limpio. El paquete P11 (migración PQC) queda documentado como roadmap, conforme a la decisión arquitectónica ADR-05.
+The complete remediation of the **OMEGA** E2EE relay was carried out in accordance with the approved plan. The **10 remediation packages** (P1–P10) were implemented, syntactically verified, and validated via a clean build. Package P11 (PQC migration) remains documented as a roadmap, in accordance with architectural decision ADR-05.
 
-| Métrica | Valor |
+| Metric | Value |
 |---|---|
-| Hallazgos cerrados | **19 / 19** (excluyendo P11-roadmap) |
-| Archivos modificados | 6 fuentes + `.gitignore` |
-| Líneas netas añadidas | ~180 |
-| Código muerto eliminado | 3 artefactos (`ipBanList`, `ws.authenticated`, `MAX_INPUT_LENGTH`) |
-| Archivos nuevos generados por build | `admin-sw.js` (Service Worker de integridad) |
-| Build limpio | ✅ Exitoso |
-| Syntax check (node --check) | ✅ 5/5 archivos JS |
+| Findings closed | **19 / 19** (excluding P11-roadmap) |
+| Files modified | 6 source files + `.gitignore` |
+| Net lines added | ~180 |
+| Dead code removed | 3 artifacts (`ipBanList`, `ws.authenticated`, `MAX_INPUT_LENGTH`) |
+| New build-generated files | `admin-sw.js` (integrity Service Worker) |
+| Clean build | ✅ Successful |
+| Syntax check (node --check) | ✅ 5/5 JS files |
 
 ---
 
-## 2. Controles Implementados
+## 2. Implemented Controls
 
-### P1 — Integridad del Panel Admin *(H2, L1, L5)*
+### P1 — Admin Panel Integrity *(H2, L1, L5)*
 
-**Problema:** El código admin se servía sin verificación de integridad. Un atacante con acceso al host podía sustituir `admin-client.js` para robar la passphrase.
+**Problem:** Admin code was served without integrity verification. An attacker with host access could substitute `admin-client.js` to steal the passphrase.
 
-**Controles aplicados:**
+**Controls applied:**
 
-- **CSP estricto** en `admin.html` — `default-src 'none'`; sin `unsafe-inline` en scripts; `base-uri 'none'`; `form-action 'none'`; `frame-ancestors 'none'`.
-- **SRI** (Subresource Integrity) en el tag `<script>` de `admin-client.js` — hash SHA-512 inyectado en build.
-- **Service Worker de pin** (`admin-sw.js`) — generado por build con hashes SHA-512 de `admin.html`, `admin-client.js` y `master_public.pem`. Verifica integridad en cada fetch; bloquea con `INTEGRITY FAILURE` si detecta alteración.
-- **Separación de directorios** — Assets admin movidos de `public/` a `admin/`; servidos solo mediante rutas explícitas en Express.
-- **`GOLD_HASH.txt` eliminado** del output de build; hashes SRI impresos en consola para archivo fuera de banda.
+- **Strict CSP** in `admin.html` — `default-src 'none'`; no `unsafe-inline` in scripts; `base-uri 'none'`; `form-action 'none'`; `frame-ancestors 'none'`.
+- **SRI** (Subresource Integrity) on the `<script>` tag of `admin-client.js` — SHA-512 hash injected at build time.
+- **Pin Service Worker** (`admin-sw.js`) — build-generated with SHA-512 hashes of `admin.html`, `admin-client.js`, and `master_public.pem`. Verifies integrity on every fetch; blocks with `INTEGRITY FAILURE` if tampering is detected.
+- **Directory separation** — Admin assets moved from `public/` to `admin/`; served only through explicit routes in Express.
+- **`GOLD_HASH.txt` removed** from the build output; SRI hashes printed to the console for out-of-band archiving.
 
-> **Garantía:** Un swap de `admin-client.js` es rechazado por SRI. Si el atacante también reescribe `admin.html`, el SW pin lo detecta (hash fijado en instalación) y bloquea.
-
----
-
-### P2 — Canal Confiable *(M2)*
-
-**Problema:** `server.listen()` sin host exponía el relay a toda la red en clearnet.
-
-**Control:** Bind a `127.0.0.1` por defecto. Override explícito con `OMEGA_BIND=0.0.0.0`. Con Tor, el onion mapea a loopback — no requiere exposición.
+> **Guarantee:** A swap of `admin-client.js` is rejected by SRI. If the attacker also rewrites `admin.html`, the pin SW detects it (hash fixed at installation) and blocks it.
 
 ---
 
-### P3 — ECDH Autenticado *(H3)*
+### P2 — Trusted Channel *(M2)*
 
-**Problema:** Claves ECDH retransmitidas sin firma ni vínculo con la identidad RSA. Un MITM del host era indetectable.
+**Problem:** `server.listen()` without a host exposed the relay to the entire network on clearnet.
 
-**Controles aplicados:**
-
-- **Firma RSA-PSS del admin** sobre la clave ECDH con separación de dominio (`OMEGA_ECDH:{sessionId}:{publicKeyHex}`).
-- **Verificación en el cliente** contra `master_public.pem` (ancla criptográfica generada offline) — fail-closed con `ECDH_AUTH_FAIL`.
-- **Bind token↔ECDH** — El fingerprint SHA-256 de la clave pública ECDH del cliente viaja dentro del RSA-OAEP del INIT.
-- **Verificación cruzada en admin** — Compara el fingerprint recibido contra la clave ECDH almacenada por sesión.
-- **Passthrough de firma en servidor** — El relay retransmite el campo `signature` sin interpretarlo.
-
-> **Garantía:** Sustituir la clave del admin rompe la firma. Sustituir la clave del cliente rompe el bind fingerprint↔token. Reusar una firma en otra sesión falla por el `sessionId` en el dominio.
+**Control:** Bind to `127.0.0.1` by default. Explicit override with `OMEGA_BIND=0.0.0.0`. With Tor, the onion maps to loopback — no exposure is required.
 
 ---
 
-### P4 — Binding de Sesión *(M4, AD-1, AD-5)*
+### P3 — Authenticated ECDH *(H3)*
 
-**Problema:** `sessionId` autodeclarado, re-INIT sobrescribía el binding, slots reservados sin prueba de posesión.
+**Problem:** ECDH keys retransmitted without a signature or link to the RSA identity. A host MITM was undetectable.
 
-**Controles aplicados:**
+**Controls applied:**
 
-- **`sessionEcdhFp`** — Mapa de fingerprint SHA-256 inmutable por sesión. Un segundo fingerprint distinto genera `SESSION_KEY_MISMATCH` y cierre.
-- **ECDH window** — 5 segundos post-HANDSHAKE para completar el ECDH; si expira: `NO_ECDH`.
-- **`INIT_WITHOUT_ECDH`** — INIT rechazado si no hay fingerprint ECDH registrado.
-- **Binding inmutable en admin** — Clave compuesta `sessId:ecdhFingerprint`; re-key rechazado; registro duplicado ignorado.
+- **Admin RSA-PSS signature** over the ECDH key with domain separation (`OMEGA_ECDH:{sessionId}:{publicKeyHex}`).
+- **Client-side verification** against `master_public.pem` (cryptographic anchor generated offline) — fail-closed with `ECDH_AUTH_FAIL`.
+- **Token↔ECDH bind** — The SHA-256 fingerprint of the client's ECDH public key travels inside the RSA-OAEP of the INIT.
+- **Cross-verification in admin** — Compares the received fingerprint against the ECDH key stored per session.
+- **Signature passthrough on the server** — The relay retransmits the `signature` field without interpreting it.
 
----
-
-### P5 — Metadatos y Vault *(M3, M5)*
-
-**Problema:** `user`, `filename`, `fileSize` persistían en claro. Reescritura total del vault por cada mensaje.
-
-**Controles aplicados:**
-
-- **Vault record limpio** — Solo `{id (random 16B), type, payload (ciphertext), ts}`. Sin metadatos de usuario ni archivo.
-- **Write-behind coalescente** — Máximo 1 escritura/segundo con snapshot inmutable. Flush on shutdown (`SIGTERM`/`SIGINT`).
-
-> **Residuo aceptado:** Timestamps persisten (necesarios para purga por antigüedad).
+> **Guarantee:** Substituting the admin's key breaks the signature. Substituting the client's key breaks the fingerprint↔token bind. Reusing a signature in another session fails due to the `sessionId` in the domain.
 
 ---
 
-### P6 — Endurecimiento Admin-Auth *(L2)*
+### P4 — Session Binding *(M4, AD-1, AD-5)*
 
-**Problema:** Lectura de `master_public.pem` por cada intento de autenticación. Sin PoW previo al challenge.
+**Problem:** Self-declared `sessionId`, re-INIT overwrote the binding, slots reserved without proof of possession.
 
-**Controles aplicados:**
+**Controls applied:**
 
-- **Cache de clave pública** — `getMasterPublicKey()` con memoización; una sola lectura de disco.
-- **PoW obligatorio** antes de emitir `AUTH_CHALLENGE` — El admin resuelve el PoW (`solvePoW()` implementado) y envía el nonce con `REQ_CHALLENGE`.
-- **`MAX_TOTAL_CONN = 500`** como control de churn global.
-
----
-
-### P7 — Control Cross-Sesión *(L3)*
-
-**Problema:** Clientes no-admin podían enviar `FILE_META`/`FILE_CHUNK`.
-
-**Control:** Gate explícito — `FILE_META`/`FILE_CHUNK` solo desde `adminSocket`. Clientes sin INIT no pueden enviar mensajes.
+- **`sessionEcdhFp`** — Immutable SHA-256 fingerprint map per session. A second, different fingerprint generates `SESSION_KEY_MISMATCH` and closure.
+- **ECDH window** — 5 seconds post-HANDSHAKE to complete the ECDH; if it expires: `NO_ECDH`.
+- **`INIT_WITHOUT_ECDH`** — INIT rejected if no ECDH fingerprint is registered.
+- **Immutable binding in admin** — Composite key `sessId:ecdhFingerprint`; re-key rejected; duplicate registration ignored.
 
 ---
 
-### P8 — Correcciones Criptográficas Menores *(L4, C2, I2, I4)*
+### P5 — Metadata and Vault *(M3, M5)*
 
-| Hallazgo | Control |
+**Problem:** `user`, `filename`, `fileSize` persisted in cleartext. Full vault rewrite on every message.
+
+**Controls applied:**
+
+- **Clean vault record** — Only `{id (random 16B), type, payload (ciphertext), ts}`. No user or file metadata.
+- **Coalescing write-behind** — Maximum 1 write/second with an immutable snapshot. Flush on shutdown (`SIGTERM`/`SIGINT`).
+
+> **Accepted residue:** Timestamps persist (required for age-based purging).
+
+---
+
+### P6 — Admin-Auth Hardening *(L2)*
+
+**Problem:** Reading `master_public.pem` on every authentication attempt. No PoW prior to the challenge.
+
+**Controls applied:**
+
+- **Public key cache** — `getMasterPublicKey()` with memoization; a single disk read.
+- **Mandatory PoW** before issuing `AUTH_CHALLENGE` — The admin solves the PoW (`solvePoW()` implemented) and sends the nonce with `REQ_CHALLENGE`.
+- **`MAX_TOTAL_CONN = 500`** as a global churn control.
+
+---
+
+### P7 — Cross-Session Control *(L3)*
+
+**Problem:** Non-admin clients could send `FILE_META`/`FILE_CHUNK`.
+
+**Control:** Explicit gate — `FILE_META`/`FILE_CHUNK` only from `adminSocket`. Clients without INIT cannot send messages.
+
+---
+
+### P8 — Minor Cryptographic Fixes *(L4, C2, I2, I4)*
+
+| Finding | Control |
 |---|---|
-| **L4** — Nonce sin validar antes de firma | Validación `/^[a-f0-9]{64}$/` previo a `RSA-PSS.sign()` |
-| **C2** — `FILE_CHUNK` sin counter | `fileChunkCounters` en worker; `chunkIndex <= last` → `CHUNK_REPLAY` |
-| **I2** — ECDH `extractable: true` | `generateClientECDH()` con `extractable: false` |
-| **I4** — Zeroización con `getRandomValues` | Reemplazado por `fill(0)` en buffers post-decrypt y post-encrypt |
+| **L4** — Nonce not validated before signing | `/^[a-f0-9]{64}$/` validation prior to `RSA-PSS.sign()` |
+| **C2** — `FILE_CHUNK` without counter | `fileChunkCounters` in worker; `chunkIndex <= last` → `CHUNK_REPLAY` |
+| **I2** — ECDH `extractable: true` | `generateClientECDH()` with `extractable: false` |
+| **I4** — Zeroization with `getRandomValues` | Replaced by `fill(0)` on post-decrypt and post-encrypt buffers |
 
 ---
 
-### P9 — Atestación Obligatoria *(M1)*
+### P9 — Mandatory Attestation *(M1)*
 
-**Problema:** Atestación era opt-in; clientes podían omitirla.
+**Problem:** Attestation was opt-in; clients could omit it.
 
-**Control:** `ATTEST_REQUIRED` fail-closed — INIT sin `attestKey` rechazado con cierre de socket.
+**Control:** `ATTEST_REQUIRED` fail-closed — INIT without `attestKey` rejected with socket closure.
 
-> **Nota:** La atestación es anti-desconexión (continuidad de socket), no autenticación de identidad.
+> **Note:** Attestation is anti-disconnection (socket continuity), not identity authentication.
 
 ---
 
-### P10 — Integridad Operativa *(F1, I5, AD-3)*
+### P10 — Operational Integrity *(F1, I5, AD-3)*
 
-| Hallazgo | Control |
+| Finding | Control |
 |---|---|
-| **F1** — `PURGE` sin handler en servidor | Handler admin-only: vacía vault + `saveVault()` + broadcast `PURGE_EVENT` |
-| **I5** — Código muerto | `MAX_INPUT_LENGTH`, `ws.authenticated`, `ipBanList` eliminados |
-| **AD-3** — Throttle descartaba unicast | Throttle de 500ms aplicado solo a broadcast; unicast sin limitación |
+| **F1** — `PURGE` without handler on the server | Admin-only handler: empties vault + `saveVault()` + broadcast `PURGE_EVENT` |
+| **I5** — Dead code | `MAX_INPUT_LENGTH`, `ws.authenticated`, `ipBanList` removed |
+| **AD-3** — Throttle dropped unicast | 500ms throttle applied only to broadcast; unicast without limitation |
 
 ---
 
-### P11 — Roadmap PQC *(G3)*
+### P11 — PQC Roadmap *(G3)*
 
-Documentado como roadmap conforme a ADR-05. Fases planificadas:
-1. Inventario criptográfico (CBoM) y crypto-agilidad
-2. Híbrido `X25519 + ML-KEM-768` para intercambio
-3. `Ed25519 + ML-DSA-65` para firma
+Documented as a roadmap in accordance with ADR-05. Planned phases:
+1. Cryptographic inventory (CBoM) and crypto-agility
+2. Hybrid `X25519 + ML-KEM-768` for key exchange
+3. `Ed25519 + ML-DSA-65` for signing
 
-**No se implementa código en esta iteración.**
+**No code is implemented in this iteration.**
 
 ---
 
-## 3. Matriz de Cierre
+## 3. Closure Matrix
 
-| ID | Sev. | Causa Raíz | Paquete | Estado |
+| ID | Sev. | Root Cause | Package | Status |
 |---|---|---|---|---|
-| H2 | HIGH | Código admin sin integridad | P1 | ✅ Cerrado |
-| H3 | HIGH | ECDH sin autenticar | P3 | ✅ Cerrado |
-| M1 | MED | Atestación opt-in | P9 | ✅ Cerrado |
-| M2 | MED | Bind 0.0.0.0 | P2 | ✅ Cerrado |
-| M3 | MED | Metadatos en claro | P5 | ✅ Cerrado |
-| M4 | MED | sessionId no ligado a clave | P4 | ✅ Cerrado |
-| M5 | MED | Reescritura por mensaje | P5 | ✅ Cerrado |
-| L1 | MED | admin.html estático | P1 | ✅ Cerrado |
-| L2 | LOW | I/O por intento + sin PoW | P6 | ✅ Cerrado |
-| L3 | LOW | Archivos sin INIT | P7 | ✅ Cerrado |
-| L4 | LOW | Nonce sin validar | P8 | ✅ Cerrado |
-| L5 | LOW | GOLD_HASH.txt expuesto | P1 | ✅ Cerrado |
-| AD-1 | LOW | Cliente fantasma | P4 | ✅ Cerrado |
-| AD-3 | LOW | Pérdida de mensajes | P10 | ✅ Cerrado |
-| AD-5 | LOW | Squat sin ECDH | P4 | ✅ Cerrado |
-| C2 | INFO | FILE_CHUNK sin counter | P8 | ✅ Cerrado |
-| I2 | INFO | Claves exportables | P8 | ✅ Cerrado |
-| I4 | INFO | Zeroización incorrecta | P8 | ✅ Cerrado |
-| F1 | FUNC | PURGE sin handler | P10 | ✅ Cerrado |
-| I5 | INFO | Código muerto | P10 | ✅ Cerrado |
+| H2 | HIGH | Admin code without integrity | P1 | ✅ Closed |
+| H3 | HIGH | Unauthenticated ECDH | P3 | ✅ Closed |
+| M1 | MED | Opt-in attestation | P9 | ✅ Closed |
+| M2 | MED | Bind 0.0.0.0 | P2 | ✅ Closed |
+| M3 | MED | Cleartext metadata | P5 | ✅ Closed |
+| M4 | MED | sessionId not bound to key | P4 | ✅ Closed |
+| M5 | MED | Per-message rewrite | P5 | ✅ Closed |
+| L1 | MED | Static admin.html | P1 | ✅ Closed |
+| L2 | LOW | I/O per attempt + no PoW | P6 | ✅ Closed |
+| L3 | LOW | Files without INIT | P7 | ✅ Closed |
+| L4 | LOW | Nonce not validated | P8 | ✅ Closed |
+| L5 | LOW | GOLD_HASH.txt exposed | P1 | ✅ Closed |
+| AD-1 | LOW | Phantom client | P4 | ✅ Closed |
+| AD-3 | LOW | Message loss | P10 | ✅ Closed |
+| AD-5 | LOW | Squatting without ECDH | P4 | ✅ Closed |
+| C2 | INFO | FILE_CHUNK without counter | P8 | ✅ Closed |
+| I2 | INFO | Extractable keys | P8 | ✅ Closed |
+| I4 | INFO | Incorrect zeroization | P8 | ✅ Closed |
+| F1 | FUNC | PURGE without handler | P10 | ✅ Closed |
+| I5 | INFO | Dead code | P10 | ✅ Closed |
 | G3 | — | PQC (Shor) | P11 | ⏳ Roadmap |
 
 ---
 
-## 4. Verificación Ejecutada
+## 4. Verification Performed
 
-| Prueba | Resultado |
+| Test | Result |
 |---|---|
-| `node --check` en 5 archivos JS | ✅ Sin errores |
-| Build limpio (`rm -rf public/ admin/ && node omega.js build`) | ✅ Exitoso |
-| `GOLD_HASH.txt` ausente en `public/` | ✅ Verificado |
-| `admin.html` / `admin-client.js` ausentes en `public/` | ✅ Verificado |
-| `admin-sw.js` con hashes SHA-512 embebidos | ✅ Verificado |
-| Hashes SRI impresos en consola (no en archivos) | ✅ Verificado |
-| Directorio `admin/` generado con 3 archivos | ✅ Verificado |
+| `node --check` on 5 JS files | ✅ No errors |
+| Clean build (`rm -rf public/ admin/ && node omega.js build`) | ✅ Successful |
+| `GOLD_HASH.txt` absent from `public/` | ✅ Verified |
+| `admin.html` / `admin-client.js` absent from `public/` | ✅ Verified |
+| `admin-sw.js` with embedded SHA-512 hashes | ✅ Verified |
+| SRI hashes printed to console (not to files) | ✅ Verified |
+| `admin/` directory generated with 3 files | ✅ Verified |
 
 ---
 
-## 5. Riesgos Residuales Aceptados
+## 5. Accepted Residual Risks
 
-| Riesgo | Justificación |
+| Risk | Justification |
 |---|---|
-| **Host comprometido** | Inherente a self-hosting. Passphrase fuerte protege `master_private.enc` en reposo. |
-| **TOFU del Service Worker** | Primera visita debe ser sobre canal confiable (Tor/loopback). Única confirmación. |
-| **Timestamps en vault** | Necesarios para purga por antigüedad. No revelan identidad. |
-| **Atestación ≠ autenticación** | Es continuidad de socket, no prueba de identidad. Documentado. |
-| **PQC pendiente** | ECDH P-256 + RSA-4096 vulnerables a Shor a largo plazo. Roadmap activo (P11). |
+| **Compromised host** | Inherent to self-hosting. A strong passphrase protects `master_private.enc` at rest. |
+| **Service Worker TOFU** | The first visit must occur over a trusted channel (Tor/loopback). Sole confirmation. |
+| **Timestamps in vault** | Required for age-based purging. They do not reveal identity. |
+| **Attestation ≠ authentication** | It is socket continuity, not proof of identity. Documented. |
+| **PQC pending** | ECDH P-256 + RSA-4096 are vulnerable to Shor in the long term. Active roadmap (P11). |
 
 ---
 
-## 6. Archivos Modificados
+## 6. Modified Files
 
-| Archivo | Paquetes Aplicados |
+| File | Applied Packages |
 |---|---|
 | `src/server.js` | P1, P2, P3, P4, P5, P6, P7, P9, P10 |
 | `src/admin-client.js` | P1, P3, P4, P6, P8 |
@@ -219,8 +219,8 @@ Documentado como roadmap conforme a ADR-05. Fases planificadas:
 | `src/omega-worker.js` | P3, P8 |
 | `src/admin.html` | P1 |
 | `omega.js` | P1 |
-| `.gitignore` | Mantenimiento (agregado `admin/`) |
+| `.gitignore` | Maintenance (added `admin/`) |
 
 ---
 
-*Fin del informe.*
+*End of report.*

@@ -1,98 +1,98 @@
-# INFORME DE AUDITORÍA CRIPTOGRÁFICA RED TEAM: OMEGA v3.1 IRONCLAD
+# RED TEAM CRYPTOGRAPHIC AUDIT REPORT: OMEGA v3.1 IRONCLAD
 
-**OBJETIVO:** Evaluación agresiva (Zero Trust) de la implementación E2EE, mecanismos de atestación y manejo de llaves.
-**RESULTADO GENERAL:** Múltiples vulnerabilidades de severidad CRÍTICA que destruyen completamente las garantías de confidencialidad a largo plazo (Forward Secrecy), autenticidad e integridad del protocolo. El sistema no debe ser utilizado en producción bajo el modelo actual.
+**OBJECTIVE:** Aggressive (Zero Trust) evaluation of the E2EE implementation, attestation mechanisms and key management.
+**OVERALL RESULT:** Multiple CRITICAL-severity vulnerabilities that completely destroy the guarantees of long-term confidentiality (Forward Secrecy), authenticity and integrity of the protocol. The system must not be used in production under the current model.
 
-A continuación, el desglose línea por línea de las vulnerabilidades descubiertas siguiendo los mandatos de auditoría:
+Below is the line-by-line breakdown of the vulnerabilities discovered following the audit mandates:
 
 ---
 
-### VULNERABILIDAD 1: Teatro de Seguridad en Perfect Forward Secrecy (PFS) y ECDH Inerte
+### VULNERABILITY 1: Security Theater in Perfect Forward Secrecy (PFS) and Inert ECDH
 
-DICTAMEN: CRÍTICO
+VERDICT: CRITICAL
 
-VULNERABILIDAD DESCUBIERTA: Falsa implementación de Perfect Forward Secrecy (PFS) y dependencia de cifrado asimétrico estático. El protocolo simula realizar una ceremonia ECDH entre el cliente y el servidor (creando `ecdhSharedSecret`), pero **este secreto jamás se utiliza** para inicializar los motores de cifrado AES-GCM. La llave simétrica real End-to-End (`localKey`) se deriva de forma puramente determinista (vía PBKDF2) usando el `token` del usuario y el `sessionId`. Estos dos valores estáticos se transmiten al servidor en el mensaje `INIT` envueltos con la llave pública RSA estática del administrador (`adminPublicKey`).
+VULNERABILITY DISCOVERED: Fake implementation of Perfect Forward Secrecy (PFS) and reliance on static asymmetric encryption. The protocol simulates performing an ECDH ceremony between the client and the server (creating `ecdhSharedSecret`), but **this secret is never used** to initialize the AES-GCM cipher engines. The real End-to-End symmetric key (`localKey`) is derived in a purely deterministic way (via PBKDF2) using the user's `token` and the `sessionId`. These two static values are transmitted to the server in the `INIT` message wrapped with the administrator's static RSA public key (`adminPublicKey`).
 
-VECTOR DE EXPLOTACIÓN (PoC):
-1. El atacante intercepta y guarda todo el tráfico pasivo de la red (WebSocket / Tor).
-2. En un evento de compromiso post-incidente (Post-Compromise), el atacante obtiene la `masterPrivateKey` (la llave RSA a largo plazo del administrador).
-3. Utilizando la llave RSA, el atacante descifra retrospectivamente los payloads `INIT` capturados y extrae el `token` y el `sessionId`.
-4. El atacante ejecuta el mismo algoritmo del Worker (`deriveKey(token, sessionId)`) para regenerar exactamente la misma llave `localKey` AES-GCM.
-5. El atacante descifra todo el historial de mensajes de AES-GCM capturados, destruyendo por completo cualquier ilusión de Forward Secrecy.
+EXPLOITATION VECTOR (PoC):
+1. The attacker intercepts and stores all passive network traffic (WebSocket / Tor).
+2. In a post-incident compromise event (Post-Compromise), the attacker obtains the `masterPrivateKey` (the administrator's long-term RSA key).
+3. Using the RSA key, the attacker retrospectively decrypts the captured `INIT` payloads and extracts the `token` and the `sessionId`.
+4. The attacker runs the same Worker algorithm (`deriveKey(token, sessionId)`) to regenerate exactly the same AES-GCM `localKey`.
+5. The attacker decrypts the entire history of captured AES-GCM messages, completely destroying any illusion of Forward Secrecy.
 
-IMPACTO (CVSS Estimado): 9.8 (Crítico). Destrucción retroactiva de la Confidencialidad total si la llave maestra asimétrica es comprometida.
+IMPACT (Estimated CVSS): 9.8 (Critical). Retroactive destruction of total Confidentiality if the asymmetric master key is compromised.
 
-EL PARCHE (Diff/Código):
+THE PATCH (Diff/Code):
 ```javascript
-// Debido a que el protocolo es asíncrono y el admin no siempre está en línea para 
-// un verdadero ECDH E2E, la solución inmediata (sin reescribir todo el protocolo 
-// al modelo Signal) requiere integrar criptografía híbrida atada a la sesión del lado del admin.
-// Sin embargo, para forzar PFS real, el Admin DEBE usar llaves efímeras.
-// Parche conceptual mínimo para mitigar el engaño actual (Eliminar el falso ECDH):
+// Because the protocol is asynchronous and the admin is not always online for
+// a true E2E ECDH, the immediate solution (without rewriting the entire protocol
+// to the Signal model) requires integrating hybrid cryptography bound to the session on the admin side.
+// However, to enforce real PFS, the Admin MUST use ephemeral keys.
+// Minimal conceptual patch to mitigate the current deception (Remove the fake ECDH):
 
-// En src/client.js: ELIMINAR todo el código relacionado con ECDH que da una falsa sensación de seguridad.
+// In src/client.js: REMOVE all code related to ECDH that gives a false sense of security.
 - async function generateClientECDH() { ... }
 - async function computeECDHSharedSecret(serverPublicKeyHex) { ... }
 
-// El parche real requiere implementar "Double Ratchet" o "PreKeys" (Signal Protocol) 
-// donde el Admin sube Ephemeral Public Keys al servidor, y el cliente deriva 
-// la localKey usando una combinación del Token + la llave Efímera del Admin, 
-// no usando RSA-OAEP para envolver un secreto estático.
+// The real patch requires implementing "Double Ratchet" or "PreKeys" (Signal Protocol)
+// where the Admin uploads Ephemeral Public Keys to the server, and the client derives
+// the localKey using a combination of the Token + the Admin's Ephemeral key,
+// not using RSA-OAEP to wrap a static secret.
 ```
 
-JUSTIFICACIÓN DEL PARCHE: El código actual es "Seguridad por Oscuridad" y "Teatro de Seguridad". Generar un secreto ECDH y no usarlo, mientras la encriptación principal depende de un secreto transmitido vía RSA estático, es la antítesis del Forward Secrecy. La mitigación real requiere una reestructuración profunda de la arquitectura de llaves (X3DH).
+PATCH RATIONALE: The current code is "Security through Obscurity" and "Security Theater". Generating an ECDH secret and not using it, while the main encryption relies on a secret transmitted via static RSA, is the antithesis of Forward Secrecy. The real mitigation requires a deep restructuring of the key architecture (X3DH).
 
 ---
 
-### VULNERABILIDAD 2: Fuga de Material Criptográfico (Llave Privada de Atestación) y Ruptura de Zero Trust
+### VULNERABILITY 2: Cryptographic Material Leakage (Attestation Private Key) and Breach of Zero Trust
 
-DICTAMEN: CRÍTICO
+VERDICT: CRITICAL
 
-VULNERABILIDAD DESCUBIERTA: Fuga intencionada de Llave Privada Simétrica. En la rutina de atestación (`src/omega-worker.js`), el cliente deriva una llave HMAC estática (`attestHmacKey`), la marca explícitamente con `extractable=true` (bajo el falso comentario `AUDIT FIX 3`), y la exporta en texto plano en formato 'raw'. Luego, transmite esta llave simétrica privada por la red hacia el servidor en el paquete JSON `INIT` (`attestKey: secureBufferToBase64(rawAttestKey)`) para que el servidor "valide" los desafíos. Compartir la llave privada simétrica anula el modelo Challenge-Response. El servidor (o cualquier atacante MITM) obtiene el secreto y puede falsificar las atestaciones del cliente indefinidamente.
+VULNERABILITY DISCOVERED: Intentional leakage of a Symmetric Private Key. In the attestation routine (`src/omega-worker.js`), the client derives a static HMAC key (`attestHmacKey`), explicitly marks it with `extractable=true` (under the false comment `AUDIT FIX 3`), and exports it in plaintext in 'raw' format. It then transmits this private symmetric key over the network to the server in the `INIT` JSON packet (`attestKey: secureBufferToBase64(rawAttestKey)`) so that the server can "validate" the challenges. Sharing the private symmetric key nullifies the Challenge-Response model. The server (or any MITM attacker) obtains the secret and can forge the client's attestations indefinitely.
 
-VECTOR DE EXPLOTACIÓN (PoC):
-1. Un atacante se posiciona como MITM o compromete el nodo WebSocket del servidor.
-2. Intercepta el paquete inicial no cifrado E2E: `{"type":"INIT", "user":"victima", "attestKey":"<LLAVE_EN_BASE64>"}`.
-3. El atacante almacena la `attestKey`.
-4. El servidor emite un desafío `ATTEST_CHALLENGE`.
-5. El atacante, sin conocer el token real del usuario, firma el desafío utilizando la `attestKey` robada, suplantando perfectamente la identidad del cliente legítimo y burlando todos los controles anti-bot/atestación.
+EXPLOITATION VECTOR (PoC):
+1. An attacker positions themselves as a MITM or compromises the server's WebSocket node.
+2. They intercept the initial non-E2EE-encrypted packet: `{"type":"INIT", "user":"victim", "attestKey":"<KEY_IN_BASE64>"}`.
+3. The attacker stores the `attestKey`.
+4. The server issues an `ATTEST_CHALLENGE` challenge.
+5. The attacker, without knowing the user's real token, signs the challenge using the stolen `attestKey`, perfectly impersonating the legitimate client's identity and bypassing all anti-bot/attestation controls.
 
-IMPACTO (CVSS Estimado): 8.5 (Alto). Compromiso total de la Autenticidad e Integridad de la identidad de la sesión.
+IMPACT (Estimated CVSS): 8.5 (High). Total compromise of Authenticity and Integrity of the session identity.
 
-EL PARCHE (Diff/Código):
+THE PATCH (Diff/Code):
 ```javascript
-// Archivo: src/omega-worker.js
-// Reescritura para usar Criptografía Asimétrica (ECDSA) en lugar de HMAC simétrico.
+// File: src/omega-worker.js
+// Rewrite to use Asymmetric Cryptography (ECDSA) instead of symmetric HMAC.
 
-// 1. Eliminar deriveAttestKey y reemplazar por generación de par ECDSA efímero
+// 1. Remove deriveAttestKey and replace it with generation of an ephemeral ECDSA pair
 async function generateAttestKeyPair() {
     return await crypto.subtle.generateKey(
         { name: 'ECDSA', namedCurve: 'P-256' },
-        true, // Solo se exportará la PÚBLICA
+        true, // Only the PUBLIC key will be exported
         ['sign', 'verify']
     );
 }
 
-// 2. En onmessage 'INIT':
+// 2. In onmessage 'INIT':
             localKey = await deriveKey(d.token, d.sessionId);
-            
-            // Generar par asimétrico
+
+            // Generate asymmetric pair
             const attestKeyPair = await generateAttestKeyPair();
-            attestHmacKey = attestKeyPair.privateKey; // Usamos esto para mantener la compatibilidad de variable
-            
-            // Exportar ÚNICAMENTE la llave PÚBLICA
+            attestHmacKey = attestKeyPair.privateKey; // We use this to maintain variable compatibility
+
+            // Export ONLY the PUBLIC key
             const rawAttestPubKey = await crypto.subtle.exportKey('raw', attestKeyPair.publicKey);
-            // ... [resto del código RSA] ...
-            
-            // Enviar solo la pública al servidor
+            // ... [rest of the RSA code] ...
+
+            // Send only the public key to the server
             self.postMessage({ type: 'INITIALIZED', payload: secureBufferToBase64(encInit), attestKey: secureBufferToBase64(rawAttestPubKey) });
 
-// 3. En onmessage 'ATTEST_CHALLENGE':
+// 3. In onmessage 'ATTEST_CHALLENGE':
         if (d.type === 'ATTEST_CHALLENGE') {
             await initPromise;
             const challengeBuf = new TextEncoder().encode(d.challenge);
-            
-            // Firmar con ECDSA y la llave privada aislada
+
+            // Sign with ECDSA and the isolated private key
             const sig = await crypto.subtle.sign(
                 { name: 'ECDSA', hash: { name: 'SHA-256' } },
                 attestHmacKey,
@@ -103,40 +103,40 @@ async function generateAttestKeyPair() {
         }
 ```
 
-JUSTIFICACIÓN DEL PARCHE: Transmitir una llave HMAC destruye la asimetría requerida para Zero Trust. Al migrar a `ECDSA`, el cliente genera un par de llaves en memoria, conserva celosamente la llave privada en el Worker, y solo transmite la llave pública al servidor. El servidor puede validar matemáticamente las firmas, pero es criptográficamente incapaz de falsificarlas.
+PATCH RATIONALE: Transmitting an HMAC key destroys the asymmetry required for Zero Trust. By migrating to `ECDSA`, the client generates a key pair in memory, jealously keeps the private key in the Worker, and only transmits the public key to the server. The server can mathematically validate the signatures, but is cryptographically unable to forge them.
 
 ---
 
-### VULNERABILIDAD 3: Oráculo de Firma Ciega (Blind Signing Oracle) en Autenticación de Admin
+### VULNERABILITY 3: Blind Signing Oracle in Admin Authentication
 
-DICTAMEN: CRÍTICO
+VERDICT: CRITICAL
 
-VULNERABILIDAD DESCUBIERTA: El cliente administrador (`admin-client.js`) firma de forma ciega y automática cualquier carga útil recibida en el campo `nonce` del mensaje `AUTH_CHALLENGE` proveniente del servidor, utilizando la llave privada RSA a largo plazo (`masterSignKey`) bajo el esquema RSA-PSS. No existe ningún prefijo de contexto (domain separation) ni validación de la estructura del nonce antes de firmarlo.
+VULNERABILITY DISCOVERED: The administrator client (`admin-client.js`) blindly and automatically signs any payload received in the `nonce` field of the `AUTH_CHALLENGE` message coming from the server, using the long-term RSA private key (`masterSignKey`) under the RSA-PSS scheme. There is no context prefix (domain separation) and no validation of the nonce structure before signing it.
 
-VECTOR DE EXPLOTACIÓN (PoC):
-1. Un atacante compromete el servidor o realiza un MITM contra la conexión del administrador.
-2. El atacante envía un mensaje JSON malicioso al Admin: `{"type": "AUTH_CHALLENGE", "nonce": "<CARGA_ÚTIL_MALICIOSA>"}`.
-3. El cliente del administrador ejecuta `crypto.subtle.sign` sobre la carga útil y devuelve la firma.
-4. Si la `masterSignKey` se reutiliza en el ecosistema (por ejemplo, para firmar actualizaciones de software, binarios, o tokens en otros protocolos), el atacante acaba de utilizar al administrador como un oráculo de firma para falsificar firmas RSA válidas sobre datos arbitrarios.
+EXPLOITATION VECTOR (PoC):
+1. An attacker compromises the server or performs a MITM against the administrator's connection.
+2. The attacker sends a malicious JSON message to the Admin: `{"type": "AUTH_CHALLENGE", "nonce": "<MALICIOUS_PAYLOAD>"}`.
+3. The administrator's client runs `crypto.subtle.sign` over the payload and returns the signature.
+4. If the `masterSignKey` is reused in the ecosystem (for example, to sign software updates, binaries, or tokens in other protocols), the attacker has just used the administrator as a signing oracle to forge valid RSA signatures over arbitrary data.
 
-IMPACTO (CVSS Estimado): 7.5 (Alto). Falsificación de firmas, compromiso cruzado de protocolos.
+IMPACT (Estimated CVSS): 7.5 (High). Signature forgery, cross-protocol compromise.
 
-EL PARCHE (Diff/Código):
+THE PATCH (Diff/Code):
 ```javascript
-// Archivo: src/admin-client.js
-// 1. Modificar el bloque de firma de AUTH_CHALLENGE para incluir separación de dominio
+// File: src/admin-client.js
+// 1. Modify the AUTH_CHALLENGE signing block to include domain separation
             if (frame.type === 'AUTH_CHALLENGE') {
-                // Forzar separación de dominio (Domain Separation)
+                // Enforce domain separation (Domain Separation)
                 const contextPrefix = "OMEGA_ADMIN_AUTH:";
                 if (typeof frame.nonce !== 'string' || frame.nonce.length > 64) return;
-                
+
                 const dataToSign = new TextEncoder().encode(contextPrefix + frame.nonce);
                 const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, masterSignKey, dataToSign);
                 sendStrictFrame({ type: 'ADMIN_AUTH', signature: bufferToBase64(sig) });
             }
 
-// Archivo: src/server.js
-// 2. Modificar la verificación en el servidor
+// File: src/server.js
+// 2. Modify the verification on the server
             if (data.type === 'ADMIN_AUTH') {
                 // ...
                 const contextPrefix = "OMEGA_ADMIN_AUTH:";
@@ -149,9 +149,9 @@ EL PARCHE (Diff/Código):
                 // ...
 ```
 
-JUSTIFICACIÓN DEL PARCHE: Al prefijar un string de contexto estricto (`OMEGA_ADMIN_AUTH:`), nos aseguramos de que las firmas generadas por este flujo nunca puedan ser reutilizadas o interpretadas erróneamente en otros contextos del sistema que dependan de la misma llave asimétrica, previniendo ataques de tipo Cross-Protocol o Blind Signing Oracle.
+PATCH RATIONALE: By prefixing a strict context string (`OMEGA_ADMIN_AUTH:`), we ensure that signatures generated by this flow can never be reused or misinterpreted in other contexts of the system that rely on the same asymmetric key, preventing Cross-Protocol or Blind Signing Oracle attacks.
 
 ---
 
-### CONCLUSIÓN DEL RED TEAM
-El Protocolo OMEGA exhibe deficiencias graves en la arquitectura de cifrado en su diseño previo. La ilusión de Perfect Forward Secrecy combinada con la exfiltración silenciosa de llaves simétricas hacia componentes no confiables (Zero Trust) revela que la implementación original dependía de una confidencialidad engañosa. Se requiere la paralización de su uso hasta refactorizar la derivación de llaves para integrar entropía efímera de manera asimétrica.
+### RED TEAM CONCLUSION
+The OMEGA Protocol exhibits severe deficiencies in its encryption architecture in its prior design. The illusion of Perfect Forward Secrecy combined with the silent exfiltration of symmetric keys to untrusted components (Zero Trust) reveals that the original implementation relied on deceptive confidentiality. Its use must be halted until key derivation is refactored to integrate ephemeral entropy asymmetrically.
