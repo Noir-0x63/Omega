@@ -215,16 +215,16 @@ function cmdBuild() {
     fs.copyFileSync('src/index.html', 'public/index.html');
 
     const adminClientHash = crypto.createHash('sha512').update(adminClientMinified).digest('hex');
+    const adminClientSri = crypto.createHash('sha512').update(adminClientMinified).digest('base64');
 
-    // P1: Generate Service Worker with pinned hashes
+    // P1: Inject base64 SRI hash before computing pinned admin.html digest
     const adminHtmlRaw = fs.readFileSync('src/admin.html', 'utf8');
-    const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlRaw).digest('hex');
-    const masterPemHash = crypto.createHash('sha512').update(masterPublicPem).digest('hex');
+    const adminHtmlBuilt = adminHtmlRaw.replace('__HASH_ADMIN_CLIENT__', adminClientSri);
+    const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlBuilt).digest('hex');
 
     const adminSwCode = `const PINNED = {
       'admin.html': '${adminHtmlHash}',
-      'admin-client.js': '${adminClientHash}',
-      'master_public.pem': '${masterPemHash}'
+      'admin-client.js': '${adminClientHash}'
     };
     self.addEventListener('install', e => e.skipWaiting());
     self.addEventListener('activate', e => self.clients.claim());
@@ -232,13 +232,14 @@ function cmdBuild() {
       if (e.request.method !== 'GET') return;
       const url = new URL(e.request.url);
       const name = url.pathname.split('/').pop();
-      if (PINNED[name]) {
+      const targetKey = (e.request.mode === 'navigate' && url.pathname !== '/') ? 'admin.html' : name;
+      if (PINNED[targetKey]) {
         e.respondWith((async () => {
           const resp = await fetch(e.request);
           const buf = await resp.arrayBuffer();
           const digest = await crypto.subtle.digest('SHA-512', buf);
           const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2,'0')).join('');
-          if (hex !== PINNED[name]) {
+          if (hex !== PINNED[targetKey]) {
             return new Response('INTEGRITY FAILURE', { status: 500 });
           }
           return new Response(buf, resp);
@@ -249,14 +250,14 @@ function cmdBuild() {
 
     fs.mkdirSync('admin', { recursive: true });
     fs.writeFileSync('admin/admin-client.js', adminClientMinified);
-    fs.writeFileSync('admin/admin.html', adminHtmlRaw);
+    fs.writeFileSync('admin/admin.html', adminHtmlBuilt);
     fs.writeFileSync('admin/admin-sw.js', adminSwCode);
 
     console.log('');
     log('Build complete');
     log(`Admin route: /${todayAdminPath}`);
     log(`Expires in ${minutesLeft} min`);
-    log('SRI admin-client.js: sha512-' + adminClientHash);
+    log('SRI admin-client.js: sha512-' + adminClientSri);
     log('SRI admin.html: sha512-' + adminHtmlHash);
     log('SW Pin hashes embedded.');
     console.log('');

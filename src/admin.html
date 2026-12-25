@@ -167,16 +167,7 @@
         </div>
     </div>
 
-    <script>
-        document.getElementById('send-zip-btn').addEventListener('click', function () {
-            document.getElementById('zip-upload').click();
-        });
-        // P1: Register integrity-pinning Service Worker
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('admin-sw.js').catch(function() {});
-        }
-    </script>
-    <script src="admin-client.js"
+    <script src="/admin-client.js"
         integrity="sha512-__HASH_ADMIN_CLIENT__"
         crossorigin="anonymous"></script>
 </body>

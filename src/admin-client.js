@@ -450,3 +450,15 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
         if (i % 10 === 9) await new Promise(r => setTimeout(r, 10));
     }
 }
+
+// P1: Wire UI & integrity-pinning Service Worker from external CSP-compliant script
+(function initAdminIntegrityAndUi() {
+    const zipBtn = document.getElementById('send-zip-btn');
+    const zipInput = document.getElementById('zip-upload');
+    if (zipBtn && zipInput) {
+        zipBtn.addEventListener('click', function () { zipInput.click(); });
+    }
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/admin-sw.js').catch(function () { });
+    }
+})();
