@@ -439,7 +439,11 @@ wss.on('connection', (ws) => {
                                 }
                             }
                             for (let s of sockets) {
-                                if (s.initData) { sendStrictFrame(ws, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: s.initData } }); break; }
+                                if (s.initData) {
+                                    const adminInit = { ...s.initData, sessionHash: hashField(sid) };
+                                    sendStrictFrame(ws, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: adminInit } });
+                                    break;
+                                }
                             }
                         }
                     } else { ws.close(1008); }
@@ -482,7 +486,7 @@ wss.on('connection', (ws) => {
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
                 sessionSockets.get(ws.sessionId).add(ws);
                 const sessHash = hashField(ws.sessionId);
-                const history = messageVault.filter(m => m.content.s === sessHash || m.content.ts === sessHash);
+                const history = messageVault.filter(m => m && m.content && (m.content.s === sessHash || m.content.ts === sessHash));
                 history.forEach(m => sendStrictFrame(ws, { type: 'HISTORY', data: m }));
                 if (adminSocket) {
                     const adminInit = { ...ws.initData, sessionHash: hashField(ws.sessionId) };
