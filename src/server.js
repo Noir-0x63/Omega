@@ -460,8 +460,24 @@ wss.on('connection', (ws) => {
                 // P4: INIT requires ECDH completed
                 if (!sessionEcdhFp.has(ws.sessionId)) return ws.close(1008, 'INIT_WITHOUT_ECDH');
                 ws.username = sanitizedUser;
-                // P9: Attestation required — fail-closed
-                if (!data.attestKey || typeof data.attestKey !== 'string') return ws.close(1008, 'ATTEST_REQUIRED');
+                // P9: Attestation required — fail-closed (validate length & SPKI EC key before onboarding)
+                if (!data.attestKey || typeof data.attestKey !== 'string' || data.attestKey.length > 512) {
+                    return ws.close(1008, 'ATTEST_REQUIRED');
+                }
+                let parsedAttestKey;
+                try {
+                    parsedAttestKey = crypto.createPublicKey({
+                        key: Buffer.from(data.attestKey, 'base64'),
+                        format: 'der',
+                        type: 'spki'
+                    });
+                    if (parsedAttestKey.asymmetricKeyType !== 'ec') {
+                        return ws.close(1008, 'ATTEST_INVALID_KEY');
+                    }
+                } catch (e) {
+                    return ws.close(1008, 'ATTEST_INVALID_KEY');
+                }
+                ws.attestPublicKey = parsedAttestKey;
                 ws.initData = { ...data, user: sanitizedUser, sessionId: ws.sessionId };
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
                 sessionSockets.get(ws.sessionId).add(ws);
@@ -473,32 +489,22 @@ wss.on('connection', (ws) => {
                     sendStrictFrame(adminSocket, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: adminInit } });
                 }
 
-                if (data.attestKey && typeof data.attestKey === 'string' && data.attestKey.length <= 512) {
-                    // PARCHE HALLAZGO-D: Importar como llave PÚBLICA ECDSA (SPKI).
-                    try {
-                        ws.attestPublicKey = crypto.createPublicKey({
-                            key: Buffer.from(data.attestKey, 'base64'),
-                            format: 'der',
-                            type: 'spki'
-                        });
-                    } catch (e) { ws.attestPublicKey = null; }
-                    ws.attestInterval = setInterval(() => {
-                        if (ws.readyState !== WebSocket.OPEN) {
-                            clearInterval(ws.attestInterval);
-                            return;
+                ws.attestInterval = setInterval(() => {
+                    if (ws.readyState !== WebSocket.OPEN) {
+                        clearInterval(ws.attestInterval);
+                        return;
+                    }
+                    const challenge = crypto.randomBytes(16).toString('hex');
+                    ws.attestChallenge = challenge;
+                    ws.attestTimeout = setTimeout(() => {
+                        ws.attestFailCount++;
+                        ws.attestChallenge = null;
+                        if (ws.attestFailCount >= 3) {
+                            try { ws.close(1008, 'Attestation timeout'); } catch (e) { }
                         }
-                        const challenge = crypto.randomBytes(16).toString('hex');
-                        ws.attestChallenge = challenge;
-                        ws.attestTimeout = setTimeout(() => {
-                            ws.attestFailCount++;
-                            ws.attestChallenge = null;
-                            if (ws.attestFailCount >= 3) {
-                                try { ws.close(1008, 'Attestation timeout'); } catch (e) { }
-                            }
-                        }, 5000);
-                        sendStrictFrame(ws, { type: 'ATTEST_CHALLENGE', challenge });
-                    }, 30000);
-                }
+                    }, 5000);
+                    sendStrictFrame(ws, { type: 'ATTEST_CHALLENGE', challenge });
+                }, 30000);
                 return;
             }
 
