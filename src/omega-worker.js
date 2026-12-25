@@ -197,8 +197,8 @@ self.onmessage = async (e) => {
                 self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY' });
                 return;
             }
-            fileChunkCounters[fileId] = d.chunkIndex;
             const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
+            fileChunkCounters[fileId] = d.chunkIndex;
             self.postMessage({ type: 'DECRYPT_FILE_CHUNK_RESULT', chunkIndex: d.chunkIndex, totalChunks: d.totalChunks, filename: d.filename, payload: decBuf.buffer }, [decBuf.buffer]);
         }
     } catch (err) { self.postMessage({ type: 'ERROR', error: 'SEC_FAULT_0x1' }); }
