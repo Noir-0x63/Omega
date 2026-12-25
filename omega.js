@@ -119,7 +119,7 @@ async function cmdKeygen() {
     fs.writeFileSync('master_public.pem', publicKey);
 
     log('Encrypting private key with PBKDF2 (600k) + AES-256-GCM...');
-    fs.writeFileSync('master_private.enc', encryptPrivateKey(privateKey, passphrase));
+    fs.writeFileSync('master_private.enc', encryptPrivateKey(privateKey, passphrase), { mode: 0o600 });
 
     const adminSalt = crypto.randomBytes(32);
     const adminSecret = crypto.scryptSync(passphrase, Buffer.concat([adminSalt, Buffer.from('omega:admin:hmac')]), 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
@@ -130,7 +130,7 @@ async function cmdKeygen() {
         adminSecret: adminSecret.toString('hex'),
         serverNonce: serverNonce.toString('hex')
     };
-    fs.writeFileSync('server_secrets.enc', JSON.stringify(secretsEnvelope, null, 2));
+    fs.writeFileSync('server_secrets.enc', JSON.stringify(secretsEnvelope, null, 2), { mode: 0o600 });
 
     console.log('');
     log('master_public.pem    - Public key (safe to distribute)');
