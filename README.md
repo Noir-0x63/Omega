@@ -68,7 +68,7 @@ npm start
      E2EE (ECDH + AES-GCM) between client and admin
 ```
 
-- `src/server.js` — HTTP/WebSocket relay: sessions, PoW, ECDH relay, attestation, vault.
+- `src/server.js` — HTTP/WebSocket relay: sessions, PoW, ECDH relay, attestation.
 - `src/omega-worker.js` — client cryptographic worker.
 - `src/client.js`, `src/admin.html` — client and admin panel.
 - `omega.js` — unified CLI (keygen, build, start).
@@ -77,7 +77,7 @@ npm start
 
 - `master_public.pem` — public key (distributable; injected into the client at build time).
 - `master_private.enc` — private key encrypted at rest with AES-256-GCM (PBKDF2). It is decrypted only in the admin's browser.
-- `server_secrets.enc` — server secrets (admin HMAC + nonce).
+- `server_secrets.json` — server secrets (admin HMAC + nonce, mode `0600`).
 
 ## Relay parameters
 
@@ -88,7 +88,7 @@ npm start
 | Max. global connections | 500 |
 | Session expiry | 1 hour |
 | PoW | 16–24 bits adaptive |
-| Vault purge | every 24 h |
+| Ephemeral notice interval | every 24 h |
 
 ## License
 
