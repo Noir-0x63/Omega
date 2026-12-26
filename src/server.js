@@ -196,7 +196,7 @@ async function getMasterPublicKey() {
     try {
         cachedMasterPublicKey = await fs.readFile(path.join(dataDir, 'master_public.pem'), 'utf8');
     } catch (e) {
-        try { cachedMasterPublicKey = await fs.readFile('master_public.pem', 'utf8'); } catch { return null; }
+        try { cachedMasterPublicKey = await fs.readFile(path.join(__dirname, '..', 'master_public.pem'), 'utf8'); } catch { return null; }
     }
     return cachedMasterPublicKey;
 }
@@ -652,8 +652,23 @@ module.exports = {
     start: async (dir) => {
         await initSecrets(dir);
         const BIND = process.env.OMEGA_BIND || '127.0.0.1';
-        server.listen(process.env.PORT || 3000, BIND);
-        console.log(`[SERVER] OMEGA Secure Relay started on ${BIND}:${process.env.PORT || 3000}`);
+        const PORT = Number(process.env.PORT || 3000);
+        await new Promise((resolve, reject) => {
+            const onError = (err) => {
+                server.removeListener('listening', onListening);
+                reject(err);
+            };
+            const onListening = () => {
+                server.removeListener('error', onError);
+                const addr = server.address();
+                const boundPort = (addr && typeof addr === 'object') ? addr.port : PORT;
+                console.log(`[SERVER] OMEGA Secure Relay started on ${BIND}:${boundPort}`);
+                resolve(addr);
+            };
+            server.once('error', onError);
+            server.once('listening', onListening);
+            server.listen(PORT, BIND);
+        });
     },
     setRelayStatus: (status) => { 
         RELAY_ENABLED = status;
@@ -681,5 +696,8 @@ module.exports = {
 };
 
 if (require.main === module) {
-    module.exports.start();
+    module.exports.start().catch((err) => {
+        console.error('[SERVER] Failed to start:', err.code || err.message);
+        process.exit(1);
+    });
 }

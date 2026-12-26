@@ -16,14 +16,18 @@ const THEME = {
 };
 
 const PROG = '[OMEGA]';
+const ROOT_DIR = __dirname;
+const DATA_DIR = process.env.OMEGA_DATA_DIR || ROOT_DIR;
+const dataPath = (name) => path.join(DATA_DIR, name);
+const rootPath = (...parts) => path.join(ROOT_DIR, ...parts);
 
 function log(...args) { console.log(PROG, ...args); }
 function error(...args) { console.error(PROG, ...args); }
 
 function hasIdentity() {
-    return fs.existsSync('master_public.pem')
-        && fs.existsSync('master_private.enc')
-        && fs.existsSync('server_secrets.enc');
+    return fs.existsSync(dataPath('master_public.pem'))
+        && fs.existsSync(dataPath('master_private.enc'))
+        && fs.existsSync(dataPath('server_secrets.enc'));
 }
 
 // ---------------------------------------------------------------- keygen
@@ -117,10 +121,11 @@ async function cmdKeygen() {
         privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
     });
 
-    fs.writeFileSync('master_public.pem', publicKey);
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(dataPath('master_public.pem'), publicKey);
 
     log('Encrypting private key with PBKDF2 (600k) + AES-256-GCM...');
-    fs.writeFileSync('master_private.enc', encryptPrivateKey(privateKey, passphrase), { mode: 0o600 });
+    fs.writeFileSync(dataPath('master_private.enc'), encryptPrivateKey(privateKey, passphrase), { mode: 0o600 });
 
     const adminSalt = crypto.randomBytes(32);
     const adminSecret = crypto.scryptSync(passphrase, Buffer.concat([adminSalt, Buffer.from('omega:admin:hmac')]), 32, { N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
@@ -131,7 +136,7 @@ async function cmdKeygen() {
         adminSecret: adminSecret.toString('hex'),
         serverNonce: serverNonce.toString('hex')
     };
-    fs.writeFileSync('server_secrets.enc', JSON.stringify(secretsEnvelope, null, 2), { mode: 0o600 });
+    fs.writeFileSync(dataPath('server_secrets.enc'), JSON.stringify(secretsEnvelope, null, 2), { mode: 0o600 });
 
     console.log('');
     log('master_public.pem    - Public key (safe to distribute)');
@@ -174,7 +179,7 @@ function minifyJS(code) {
 }
 
 function loadSecrets() {
-    const secrets = JSON.parse(fs.readFileSync('server_secrets.enc', 'utf8'));
+    const secrets = JSON.parse(fs.readFileSync(dataPath('server_secrets.enc'), 'utf8'));
     return { adminToken: secrets.adminSecret, serverNonce: secrets.serverNonce };
 }
 
@@ -184,35 +189,35 @@ function cmdBuild() {
     const todayAdminPath = computeAdminPath(adminToken, serverNonce, nowMs);
     const minutesLeft = Math.ceil((3600000 - (nowMs % 3600000)) / 60000);
 
-    const masterPublicPem = fs.readFileSync('master_public.pem', 'utf8').trim();
+    const masterPublicPem = fs.readFileSync(dataPath('master_public.pem'), 'utf8').trim();
     const pemContents = masterPublicPem
         .replace('-----BEGIN PUBLIC KEY-----', '')
         .replace('-----END PUBLIC KEY-----', '')
         .trim();
 
-    const workerRaw = fs.readFileSync('src/omega-worker.js', 'utf8');
+    const workerRaw = fs.readFileSync(rootPath('src', 'omega-worker.js'), 'utf8');
     const workerMinified = minifyJS(workerRaw);
     const goldHash = crypto.createHash('sha512').update(workerMinified).digest('hex');
 
-    const clientJsRaw = fs.readFileSync('src/client.js', 'utf8');
+    const clientJsRaw = fs.readFileSync(rootPath('src', 'client.js'), 'utf8');
     const clientJsInjected = clientJsRaw
         .replace('INJECT_MASTER_PUBLIC_KEY', pemContents)
         .replace('INJECT_EXPECTED_HASH', goldHash);
     const clientMinified = minifyJS(clientJsInjected);
 
-    const adminClientRaw = fs.readFileSync('src/admin-client.js', 'utf8');
+    const adminClientRaw = fs.readFileSync(rootPath('src', 'admin-client.js'), 'utf8');
     const adminClientMinified = minifyJS(adminClientRaw);
 
-    fs.mkdirSync('public', { recursive: true });
-    fs.writeFileSync('public/omega-worker.js', workerMinified);
-    fs.writeFileSync('public/client.js', clientMinified);
-    fs.copyFileSync('src/index.html', 'public/index.html');
+    fs.mkdirSync(rootPath('public'), { recursive: true });
+    fs.writeFileSync(rootPath('public', 'omega-worker.js'), workerMinified);
+    fs.writeFileSync(rootPath('public', 'client.js'), clientMinified);
+    fs.copyFileSync(rootPath('src', 'index.html'), rootPath('public', 'index.html'));
 
     const adminClientHash = crypto.createHash('sha512').update(adminClientMinified).digest('hex');
     const adminClientSri = crypto.createHash('sha512').update(adminClientMinified).digest('base64');
 
     // P1: Inject base64 SRI hash before computing pinned admin.html digest
-    const adminHtmlRaw = fs.readFileSync('src/admin.html', 'utf8');
+    const adminHtmlRaw = fs.readFileSync(rootPath('src', 'admin.html'), 'utf8');
     const adminHtmlBuilt = adminHtmlRaw.replace('__HASH_ADMIN_CLIENT__', adminClientSri);
     const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlBuilt).digest('hex');
 
@@ -242,10 +247,10 @@ function cmdBuild() {
     });
     `;
 
-    fs.mkdirSync('admin', { recursive: true });
-    fs.writeFileSync('admin/admin-client.js', adminClientMinified);
-    fs.writeFileSync('admin/admin.html', adminHtmlBuilt);
-    fs.writeFileSync('admin/admin-sw.js', adminSwCode);
+    fs.mkdirSync(rootPath('admin'), { recursive: true });
+    fs.writeFileSync(rootPath('admin', 'admin-client.js'), adminClientMinified);
+    fs.writeFileSync(rootPath('admin', 'admin.html'), adminHtmlBuilt);
+    fs.writeFileSync(rootPath('admin', 'admin-sw.js'), adminSwCode);
 
     console.log('');
     log('Build complete');
@@ -324,39 +329,42 @@ async function cmdStart() {
     console.log(`${THEME.CYAN}${THEME.BOLD}[ADMIN]${THEME.RESET} Active route: /${adminPath}\n`);
 
     const server = require('./src/server');
-    await server.start();
+    await server.start(DATA_DIR);
 
-    const torExe = path.join(__dirname, 'Tor', 'tor.exe');
-    const torrc = path.join(__dirname, 'Tor', 'torrc.txt');
+    const torBinName = process.platform === 'win32' ? 'tor.exe' : 'tor';
+    const torExe = rootPath('Tor', torBinName);
+    const torrc = rootPath('Tor', 'torrc.txt');
+    let tor = null;
     if (!fs.existsSync(torExe)) {
-        error('Tor binary not found (' + torExe + '). Running in local relay mode (127.0.0.1).');
-    }
-    const tor = spawn(torExe, ['-f', torrc]);
-    tor.on('error', (e) => {
-        error('Tor failed to start: ' + e.message + '. Running in local relay mode.');
-    });
+        log('Tor binary not found (' + torExe + '). Running in local relay mode (127.0.0.1).');
+    } else {
+        tor = spawn(torExe, ['-f', torrc]);
+        tor.on('error', (e) => {
+            error('Tor failed to start: ' + e.message + '. Running in local relay mode.');
+        });
 
-    let torReady = false;
-    tor.stdout.on('data', (data) => {
-        const text = data.toString();
-        const match = text.match(/Bootstrapped (\d+)%/);
-        if (match) {
-            const percent = parseInt(match[1]);
-            let status = 'Connecting to nodes...';
-            if (percent > 10) status = 'Negotiating circuits...';
-            if (percent > 80) status = 'Publishing hidden service...';
-            if (percent === 100) status = 'Service active';
-            drawProgressBar(percent, status);
-            if (percent === 100 && !torReady) {
-                torReady = true;
-                setTimeout(() => showFinalAddress(torOnionDir), 2000);
+        let torReady = false;
+        tor.stdout.on('data', (data) => {
+            const text = data.toString();
+            const match = text.match(/Bootstrapped (\d+)%/);
+            if (match) {
+                const percent = parseInt(match[1]);
+                let status = 'Connecting to nodes...';
+                if (percent > 10) status = 'Negotiating circuits...';
+                if (percent > 80) status = 'Publishing hidden service...';
+                if (percent === 100) status = 'Service active';
+                drawProgressBar(percent, status);
+                if (percent === 100 && !torReady) {
+                    torReady = true;
+                    setTimeout(() => showFinalAddress(torOnionDir), 2000);
+                }
             }
-        }
-    });
+        });
+    }
 
     const shutdown = () => {
         console.log(`\n${THEME.GRAY}> Shutting down...${THEME.RESET}`);
-        try { tor.kill(); } catch (e) { /* ignore */ }
+        if (tor) { try { tor.kill(); } catch (e) { /* ignore */ } }
         process.exit();
     };
     process.on('SIGINT', shutdown);
