@@ -172,7 +172,8 @@ document.getElementById('admin-login-form').addEventListener('submit', async (e)
 
 function connectAdmin() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}`);
+    const wsPath = (location.pathname && location.pathname !== '/') ? location.pathname : '';
+    ws = new WebSocket(`${proto}//${location.host}${wsPath}`);
     ws.binaryType = 'arraybuffer';
     setAdminConnectedUi(false, 'CONNECTING...');
     ws.onopen = () => {

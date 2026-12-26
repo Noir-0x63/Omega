@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const path = require('path');
 const { computeAdminPath: computeAdminPathForTs, isValidAdminPath: verifyAdminPathToken } = require('./admin-path');
 const { sendStrictFrameOnSocket, decodeStrictFrame } = require('./shared/framing');
-const { SOCKET_STATE, clearPhaseTimer, setPhaseTimer, transitionSocketState } = require('./server/session-store');
+const { SOCKET_STATE, ALLOWED_TYPES_BY_STATE, clearPhaseTimer, setPhaseTimer, transitionSocketState } = require('./server/session-store');
 
 let adminSocket = null;
 let RELAY_ENABLED = true;
@@ -17,9 +17,10 @@ const PURGE_INTERVAL_MS = Number(process.env.OMEGA_PURGE_INTERVAL_MS) || 8640000
 const CHALLENGE_TTL = 30000;
 const MSG_RATE_LIMIT = 50;
 const ADMIN_RATE_LIMIT = 600;
-const HANDSHAKE_TIMEOUT = 20000;
+const HANDSHAKE_TIMEOUT = 8000;
 const MAX_CONN_PER_ID = 2;
-const MAX_TOTAL_CONN = 500;
+const MAX_TOTAL_CONN = Number(process.env.OMEGA_MAX_TOTAL_CONN) || 500;
+const ADMIN_RESERVED_SLOTS = 2;
 const SESSION_MAX_AGE = 3600000;
 
 let HMAC_SECRET = null;
@@ -29,16 +30,16 @@ async function initSecrets(customDir) {
     if (customDir) {
         dataDir = customDir;
     }
-    try {
-        const jsonPath = path.join(dataDir, 'server_secrets.json');
-        const legacyPath = path.join(dataDir, 'server_secrets.enc');
-        const secretsPath = fsSync.existsSync(jsonPath) ? jsonPath : legacyPath;
-        const secrets = JSON.parse(fsSync.readFileSync(secretsPath, 'utf8'));
-        HMAC_SECRET = secrets.adminSecret;
-        SERVER_NONCE = secrets.serverNonce;
-    } catch (e) {
-        console.error('[SERVER] CRITICAL: server_secrets.json not found.');
+    const jsonPath = path.join(dataDir, 'server_secrets.json');
+    const legacyPath = path.join(dataDir, 'server_secrets.enc');
+    const secretsPath = fsSync.existsSync(jsonPath) ? jsonPath : legacyPath;
+    const secrets = JSON.parse(fsSync.readFileSync(secretsPath, 'utf8'));
+    if (!secrets || typeof secrets.adminSecret !== 'string' || !secrets.adminSecret ||
+        typeof secrets.serverNonce !== 'string' || !secrets.serverNonce) {
+        throw new Error('Invalid server_secrets.json: missing adminSecret or serverNonce');
     }
+    HMAC_SECRET = secrets.adminSecret;
+    SERVER_NONCE = secrets.serverNonce;
 }
 
 function computeAdminPath(timestampMs = Date.now()) {
@@ -144,7 +145,8 @@ setInterval(() => {
 
 function hashField(val) {
     if (typeof val !== 'string') return '';
-    const salt = HMAC_SECRET ? crypto.createHash('sha256').update(HMAC_SECRET).digest('hex').slice(0, 16) : 'static_salt';
+    if (!HMAC_SECRET) throw new Error('HMAC_SECRET not initialized');
+    const salt = crypto.createHash('sha256').update(HMAC_SECRET).digest('hex').slice(0, 16);
     return crypto.createHash('sha256').update(String(val) + salt).digest('hex');
 }
 
@@ -207,9 +209,27 @@ app.use((err, req, res, next) => {
 });
 
 server.on('upgrade', (request, socket, head) => {
-    const now = Date.now();
+    const origin = request.headers.origin;
+    if (origin) {
+        try {
+            const originHost = new URL(origin).host;
+            if (!request.headers.host || originHost !== request.headers.host) {
+                socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+                socket.destroy();
+                return;
+            }
+        } catch (err) {
+            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+    }
 
-    if (wss.clients.size >= MAX_TOTAL_CONN) {
+    const reqPath = (request.url || '/').split('?')[0].replace(/^\/+|\/+$/g, '');
+    const isAdminUpgrade = reqPath.length === 64 && isValidAdminPath(reqPath);
+    const effectiveLimit = isAdminUpgrade ? MAX_TOTAL_CONN : Math.max(1, MAX_TOTAL_CONN - ADMIN_RESERVED_SLOTS);
+
+    if (wss.clients.size >= effectiveLimit) {
         socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
         socket.destroy();
         return;
@@ -264,6 +284,11 @@ wss.on('connection', (ws) => {
             const data = decodeStrictFrame(message);
             if (!data || typeof data.type !== 'string') return;
 
+            const allowed = ALLOWED_TYPES_BY_STATE[ws.state];
+            if (!allowed || !allowed.has(data.type)) {
+                return ws.close(1008, 'INVALID_STATE');
+            }
+
             if (!ws.sessionId && data.type !== 'HANDSHAKE') return ws.close(1008);
 
             if (ws.sessionId && isSessionExpired(ws.sessionId)) {
@@ -314,6 +339,8 @@ wss.on('connection', (ws) => {
                         }
                     }
                 } else {
+                    if (ws.ecdhRegistered) return ws.close(1008, 'DUPLICATE_ECDH');
+                    ws.ecdhRegistered = true;
 
                     const fp = crypto.createHash('sha256').update(data.publicKey).digest('hex');
                     const prior = sessionEcdhFp.get(ws.sessionId);

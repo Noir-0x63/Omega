@@ -9,6 +9,15 @@ const SOCKET_STATE = Object.freeze({
     CLOSED: 'CLOSED'
 });
 
+const ALLOWED_TYPES_BY_STATE = Object.freeze({
+    [SOCKET_STATE.PENDING_HANDSHAKE]: new Set(['HANDSHAKE']),
+    [SOCKET_STATE.WAIT_ROLE]: new Set(['ECDH_EXCHANGE', 'REQ_POW', 'REQ_CHALLENGE', 'INIT']),
+    [SOCKET_STATE.ADMIN_AUTHENTICATING]: new Set(['ADMIN_AUTH', 'REQ_POW']),
+    [SOCKET_STATE.CLIENT_ACTIVE]: new Set(['REQ_POW', 'INIT', 'ASYNC_MSG', 'ATTEST_RESPONSE']),
+    [SOCKET_STATE.ADMIN_ACTIVE]: new Set(['ECDH_EXCHANGE', 'SERVER_MSG', 'BROADCAST', 'FILE_META', 'FILE_CHUNK', 'PURGE']),
+    [SOCKET_STATE.CLOSED]: new Set()
+});
+
 function clearPhaseTimer(ws, name) {
     if (!ws || !ws.phaseTimers) return;
     const entry = ws.phaseTimers.get(name);
@@ -43,6 +52,7 @@ function transitionSocketState(ws, nextState) {
 
 module.exports = {
     SOCKET_STATE,
+    ALLOWED_TYPES_BY_STATE,
     clearPhaseTimer,
     clearAllPhaseTimers,
     setPhaseTimer,
