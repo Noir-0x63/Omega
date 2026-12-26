@@ -498,9 +498,9 @@ wss.on('connection', (ws) => {
                         adminSocket = ws;
                         challenges.delete(ws);
                         for (let msg of messageVault) sendStrictFrame(ws, { type: 'HISTORY', data: msg });
-                        // PFS-FIX: Al conectar admin, retransmitir claves ECDH pendientes
-                        // de clientes activos ANTES de initData. Admin necesita completar
-                        // el handshake ECDH E2EE con cada cliente para derivar las claves.
+                        // ARQ-02: Al reconectar admin, retransmitir únicamente las claves ECDH
+                        // de clientes activos para iniciar una nueva época bilateral; cada cliente
+                        // enviará un INIT fresco vinculado a la nueva clave ECDH del admin.
                         for (let [sid, sockets] of sessionSockets) {
                             for (let s of sockets) {
                                 if (s.ecdhPublicKey && s.readyState === WebSocket.OPEN) {
@@ -509,13 +509,6 @@ wss.on('connection', (ws) => {
                                         publicKey: s.ecdhPublicKey,
                                         sessionId: sid
                                     });
-                                    break;
-                                }
-                            }
-                            for (let s of sockets) {
-                                if (s.initData) {
-                                    const adminInit = { ...s.initData, sessionHash: hashField(sid) };
-                                    sendStrictFrame(ws, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: adminInit } });
                                     break;
                                 }
                             }

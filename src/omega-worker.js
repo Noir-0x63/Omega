@@ -125,9 +125,11 @@ self.onmessage = async (e) => {
             adminPublicKey = await crypto.subtle.importKey('spki', binaryDer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
 
             const enc = new TextEncoder();
-            // P3.3: Compute ECDH fingerprint for binding
+            // P3.3 + ARQ-02: Compute bilateral ECDH fingerprints (client + admin epoch)
             const ecdhFpBuf = await crypto.subtle.digest('SHA-256', enc.encode(d.ecdhPubHex || ''));
             const ecdhFingerprint = secureBufferToBase64(ecdhFpBuf);
+            const adminEcdhFpBuf = await crypto.subtle.digest('SHA-256', enc.encode(d.adminEcdhPubHex || ''));
+            const adminEcdhFingerprint = secureBufferToBase64(adminEcdhFpBuf);
 
             // PFS-FIX: El ecdhSecret ya NO se incluye en el payload RSA.
             // Incluirlo antes destruía el PFS, ya que un compromiso futuro de la
@@ -139,8 +141,14 @@ self.onmessage = async (e) => {
                 username: d.username,
                 sessionId: d.sessionId,
                 ecdhFingerprint: ecdhFingerprint,
+                adminEcdhFingerprint: adminEcdhFingerprint,
                 ts: Date.now()
             }));
+            if (initPayloadBuf.byteLength > 446) {
+                crypto.getRandomValues(initPayloadBuf);
+                self.postMessage({ type: 'ERROR', error: 'INIT_PAYLOAD_TOO_LARGE' });
+                return;
+            }
             const encInit = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, adminPublicKey, initPayloadBuf);
             crypto.getRandomValues(initPayloadBuf); // PARCHE AUDITORIA: Destruir buffer de handshake (contiene token)
 

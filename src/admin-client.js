@@ -12,7 +12,8 @@ let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.to
 // mediante un intercambio ECDH E2EE con cada cliente. El servidor solo retransmite
 // las claves públicas sin acceso al material criptográfico.
 const sessionECDHSecrets = {};
-const sessionEcdhPubHex = {};  // sessionId -> client ECDH public key hex
+const sessionEcdhPubHex = {};   // sessionId -> client ECDH public key hex
+const sessionAdminEcdhFp = {};  // sessionId -> sha256(admin ECDH pubKeyHex) base64 for active epoch
 
 function bufferToBase64(buf) {
     let binary = '';
@@ -263,6 +264,8 @@ function connectAdmin() {
                     const { keyPair, publicKeyHex } = await generateAdminECDH();
                     const sharedSecret = await computeAdminECDHSecret(keyPair, frame.publicKey);
                     sessionECDHSecrets[frame.sessionId] = sharedSecret;
+                    const adminFpBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(publicKeyHex));
+                    sessionAdminEcdhFp[frame.sessionId] = bufferToBase64(adminFpBuf);
                     // P3: Sign ECDH public key with RSA-PSS for authenticated exchange
                     const sig = await crypto.subtle.sign(
                         { name: 'RSA-PSS', saltLength: 32 }, masterSignKey,
@@ -292,18 +295,23 @@ function connectAdmin() {
                             return; // No hay ECDH E2EE completado para esta sesión.
                         }
 
-                        // P3.3: Verify ECDH fingerprint matches stored client key
-                        if (initData.ecdhFingerprint && sessionEcdhPubHex[sessId]) {
-                            const fpBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId]));
-                            const expectedFp = bufferToBase64(fpBuf);
-                            if (initData.ecdhFingerprint !== expectedFp) return; // substitution -> rejection
-                        }
+                        // P3.3 + ARQ-02: Verify bilateral ECDH fingerprints (client key + active admin epoch)
+                        const expectedClientFp = sessionEcdhPubHex[sessId]
+                            ? bufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId])))
+                            : '';
+                        if (expectedClientFp && initData.ecdhFingerprint !== expectedClientFp) return; // client substitution -> reject
 
-                        const bindingKey = sessId + ':' + (initData.ecdhFingerprint || '');
-                        if (users[sessId] && users[sessId].bindingKey && users[sessId].bindingKey !== bindingKey) return; // re-key rejected
-                        if (users[sessId] && users[sessId].bindingKey === bindingKey) return; // already registered
+                        const expectedAdminFp = sessionAdminEcdhFp[sessId] || '';
+                        if (expectedAdminFp && initData.adminEcdhFingerprint !== expectedAdminFp) return; // stale epoch -> reject
+
+                        const clientFp = initData.ecdhFingerprint || '';
+                        const adminFp = initData.adminEcdhFingerprint || '';
+                        const bindingKey = sessId + ':' + clientFp + ':' + adminFp;
+                        if (users[sessId] && users[sessId].clientEcdhFp && users[sessId].clientEcdhFp !== clientFp) return; // client re-key rejected
+                        if (users[sessId] && users[sessId].bindingKey === bindingKey) return; // already registered for this bilateral epoch
                         users[sessId] = {
                             bindingKey,
+                            clientEcdhFp: clientFp,
                             username: initData.username,
                             // PFS-FIX: deriveKey ahora usa el secreto ECDH E2EE local,
                             // NO el que viajaba dentro del RSA. PFS real.
@@ -337,6 +345,7 @@ function connectAdmin() {
                 delete users[sid];
                 delete sessionECDHSecrets[sid];
                 delete sessionEcdhPubHex[sid];
+                delete sessionAdminEcdhFp[sid];
                 for (const h in hashToId) {
                     if (hashToId[h] === sid) delete hashToId[h];
                 }

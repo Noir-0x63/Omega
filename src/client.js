@@ -16,6 +16,8 @@ const ATTEST_MAX_FAILS = 3;
 let ecdhKeyPair = null;
 let ecdhSharedSecret = null;
 let pfsReady = false;
+let clientEcdhPubHex = '';
+let adminEcdhPubHex = '';
 
 const MASTER_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
 INJECT_MASTER_PUBLIC_KEY
@@ -195,7 +197,7 @@ function initWorker() {
             };
             // PARCHE VULN-1: Pasar el secreto ECDH efímero al Worker para el KDF de dos etapas.
             // ecdhSharedSecret es Uint8Array generada por el ECDH de esta sesión.
-            worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null, ecdhPubHex: window._clientEcdhPubHex || '' });
+            worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null, ecdhPubHex: clientEcdhPubHex, adminEcdhPubHex: adminEcdhPubHex });
         } catch (e) {
             reject(e);
         }
@@ -203,6 +205,18 @@ function initWorker() {
 }
 
 async function connect() {
+    // ARQ-02: Fresh ephemeral sessionId and clean E2EE state on every new connection
+    sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    ecdhKeyPair = null;
+    ecdhSharedSecret = null;
+    pfsReady = false;
+    clientEcdhPubHex = '';
+    adminEcdhPubHex = '';
+    pendingFiles = {};
+    pendingPoWChallenge = null;
+    pendingPoWMessage = null;
+    if (worker) { worker.terminate(); worker = null; }
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + window.location.host);
     ws.binaryType = 'arraybuffer';
@@ -222,7 +236,7 @@ async function connect() {
             // la clave pública para que el servidor la retransmita al Admin.
             if (frame.type === 'HANDSHAKE_ACK') {
                 const clientPubHex = await generateClientECDH();
-                window._clientEcdhPubHex = clientPubHex;
+                clientEcdhPubHex = clientPubHex;
                 sendStrictFrame(JSON.stringify({ type: 'ECDH_EXCHANGE', publicKey: clientPubHex }));
                 return;
             }
@@ -241,6 +255,7 @@ async function connect() {
                     await getAdminVerifyKey(), base64ToBuffer(frame.signature).buffer,
                     new TextEncoder().encode('OMEGA_ECDH:' + sessionId + ':' + frame.publicKey));
                 if (!ok) { ws.close(1008, 'ECDH_AUTH_FAIL'); return; }  // fail-closed
+                adminEcdhPubHex = frame.publicKey;
                 await computeECDHSharedSecret(frame.publicKey);
                 // PARCHE HALLAZGO-C: Abortar si el ECDH no completó correctamente.
                 if (!ecdhSharedSecret || !pfsReady) {
