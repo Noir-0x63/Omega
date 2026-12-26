@@ -344,8 +344,15 @@ async function connect() {
                     return;
                 }
 
-                if (worker) worker.terminate();
-                initWorker().catch(e => alert(e));
+                if (activeOutboxItem) {
+                    delete activeOutboxItem.encryptedPayload;
+                    outboxQueue.unshift(activeOutboxItem);
+                    activeOutboxItem = null;
+                }
+                pendingPoWChallenge = null;
+                pendingInitMessage = null;
+                if (worker) { worker.terminate(); worker = null; }
+                initWorker().catch(e => appendSystemMessage('REKEY ERROR: ' + e));
                 return;
             }
 
