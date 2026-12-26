@@ -414,48 +414,79 @@ function updateUserList() {
 function renderMessages() {
     const div = document.getElementById('messages');
     div.innerHTML = '';
-    const rel = messages.filter(m => selectedSessionId === null || m.from === selectedSessionId || m.to === selectedSessionId);
+    const rel = messages.filter(m => selectedSessionId === null || m.from === selectedSessionId || m.to === selectedSessionId || m.to === 'ALL');
     rel.forEach(m => {
         const msg = document.createElement('div');
-        msg.style.color = (m.from === 'ADMIN') ? '#aaa' : '#fff';
-        const name = (m.from === 'ADMIN' ? 'YOU' : (users[m.from] ? users[m.from].username : m.from.slice(0, 8)));
+        if (m.from === 'SYSTEM') msg.style.color = '#f87171';
+        else msg.style.color = (m.from === 'ADMIN') ? '#aaa' : '#fff';
+        const name = (m.from === 'ADMIN' ? 'YOU' : (m.from === 'SYSTEM' ? 'SYSTEM' : (users[m.from] ? users[m.from].username : m.from.slice(0, 8))));
         msg.textContent = `> ${name}: ` + m.text;
         div.appendChild(msg);
     });
     div.scrollTop = div.scrollHeight;
 }
 
-document.getElementById('admin-chat-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const input = document.getElementById('msg-input');
-    const text = input.value.trim();
-    if (!text || !selectedSessionId) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'NOT CONNECTED — MESSAGE NOT SENT' });
-        renderMessages();
-        return;
-    }
-    const utf8Bytes = new TextEncoder().encode(text).byteLength;
-    if (utf8Bytes > MAX_PLAIN_MSG_BYTES) {
-        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: `MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})` });
-        renderMessages();
-        return;
-    }
-    const u = users[selectedSessionId];
-    if (!u || !u.symmetricKey) return;
+async function sendEncryptedTextToSession(sid, u, text) {
     const nextCounter = u.sendCounter + 1;
     const payload = JSON.stringify({ user: 'ADMIN', text });
     const wrapped = JSON.stringify({ p: payload, c: nextCounter, t: Date.now() });
     const plainBuf = new TextEncoder().encode(wrapped);
     const encBuf = await encryptAesGcm(plainBuf, u.symmetricKey);
     crypto.getRandomValues(plainBuf); // PARCHE VULN: Aislamiento de Memoria (sobreescritura de buffer en texto plano)
-    const res = sendStrictFrame({ type: 'SERVER_MSG', targetSession: selectedSessionId, payload: bufferToBase64(encBuf) });
+    const res = sendStrictFrame({ type: 'SERVER_MSG', targetSession: sid, payload: bufferToBase64(encBuf) });
+    if (res.ok) u.sendCounter = nextCounter;
+    return res;
+}
+
+document.getElementById('admin-chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = document.getElementById('msg-input');
+    const text = input.value.trim();
+    if (!text) return;
+    const targetScope = selectedSessionId || 'ALL';
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        messages.push({ from: 'SYSTEM', to: targetScope, text: 'NOT CONNECTED — MESSAGE NOT SENT' });
+        renderMessages();
+        return;
+    }
+    const utf8Bytes = new TextEncoder().encode(text).byteLength;
+    if (utf8Bytes > MAX_PLAIN_MSG_BYTES) {
+        messages.push({ from: 'SYSTEM', to: targetScope, text: `MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})` });
+        renderMessages();
+        return;
+    }
+    if (selectedSessionId === null) {
+        const targets = Object.entries(users).filter(([, u]) => u && u.symmetricKey);
+        if (targets.length === 0) {
+            messages.push({ from: 'SYSTEM', to: 'ALL', text: 'NO ACTIVE USERS FOR BROADCAST' });
+            renderMessages();
+            return;
+        }
+        let delivered = 0;
+        let lastReason = '';
+        for (const [sid, u] of targets) {
+            const res = await sendEncryptedTextToSession(sid, u, text);
+            if (res.ok) delivered++;
+            else lastReason = res.reason;
+        }
+        if (delivered === 0) {
+            messages.push({ from: 'SYSTEM', to: 'ALL', text: 'BROADCAST FAILED (' + lastReason + ')' });
+            renderMessages();
+            return;
+        }
+        input.value = '';
+        messages.push({ from: 'ADMIN', to: 'ALL', text: `[BROADCAST ${delivered}/${targets.length}] ${text}` });
+        renderMessages();
+        return;
+    }
+    const u = users[selectedSessionId];
+    if (!u || !u.symmetricKey) return;
+    const res = await sendEncryptedTextToSession(selectedSessionId, u, text);
     if (!res.ok) {
         messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'MESSAGE NOT SENT (' + res.reason + ')' });
         renderMessages();
         return;
     }
-    u.sendCounter = nextCounter;
     input.value = '';
     messages.push({ from: 'ADMIN', to: selectedSessionId, text });
     renderMessages();

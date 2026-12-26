@@ -636,9 +636,6 @@ wss.on('connection', (ws) => {
                 if (ws !== adminSocket && !ws.initData) return;
                 const isFromAdmin = (ws === adminSocket);
 
-                if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST') && now - ws.lastBroadcast < BROADCAST_LIMIT_MS) return;
-                if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST')) ws.lastBroadcast = now;
-
                 if (!isFromAdmin && (data.targetSession === 'ALL' || data.type === 'BROADCAST')) return;
 
                 if (data.user && typeof data.user === 'string') {
