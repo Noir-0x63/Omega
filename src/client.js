@@ -253,9 +253,19 @@ function initWorker() {
                     } catch (err) { appendMessage(data.payload, false, Boolean(data.isHistory)); }
                 } else if (data.type === 'DECRYPT_FILE_CHUNK_RESULT') {
                     const { transferId, filename, chunkIndex, totalChunks, payload } = data;
+                    if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 4096 ||
+                        !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
+                        appendSystemMessage('INVALID FILE CHUNK BOUNDS');
+                        return;
+                    }
+                    const now = Date.now();
+                    for (const k of Object.keys(pendingFiles)) {
+                        if (now - pendingFiles[k].updatedAt > 300000) delete pendingFiles[k];
+                    }
                     const key = transferId || filename;
-                    if (!pendingFiles[key]) pendingFiles[key] = { filename, totalChunks, received: {}, receivedCount: 0 };
+                    if (!pendingFiles[key]) pendingFiles[key] = { filename, totalChunks, received: {}, receivedCount: 0, updatedAt: now };
                     const pf = pendingFiles[key];
+                    pf.updatedAt = now;
                     pf.received[chunkIndex] = new Uint8Array(payload);
                     pf.receivedCount++;
                     if (pf.receivedCount === pf.totalChunks) {
