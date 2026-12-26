@@ -62,7 +62,7 @@ async function decryptEncryptedKey(envelopeJson, passphrase) {
 async function generateAdminECDH() {
     const keyPair = await crypto.subtle.generateKey(
         { name: 'ECDH', namedCurve: 'P-256' },
-        true,
+        false,
         ['deriveBits']
     );
     const publicKeyRaw = await crypto.subtle.exportKey('raw', keyPair.publicKey);
