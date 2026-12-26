@@ -332,6 +332,20 @@ function connectAdmin() {
                         if (selectedSessionId === sessId || selectedSessionId === null) renderMessages();
                     } catch (err) { }
                 }
+            } else if (frame.type === 'SESSION_CLOSED' && frame.sessionId) {
+                const sid = frame.sessionId;
+                delete users[sid];
+                delete sessionECDHSecrets[sid];
+                delete sessionEcdhPubHex[sid];
+                for (const h in hashToId) {
+                    if (hashToId[h] === sid) delete hashToId[h];
+                }
+                if (selectedSessionId === sid) {
+                    selectedSessionId = null;
+                    document.getElementById('chat-title').textContent = 'MESSAGES: BROADCAST';
+                }
+                updateUserList();
+                renderMessages();
             } else if (frame.type === 'PURGE_EVENT') { location.reload(); }
         } catch (err) { }
     };

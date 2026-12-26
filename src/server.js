@@ -115,7 +115,58 @@ const challenges = new Map();
 const activeSessions = new Map();
 const wss = new WebSocket.Server({ noServer: true });
 const sessionEcdhFp = new Map();          // sessionId -> sha256(pub) of FIRST registration
-const ECDH_WINDOW_MS = 5000;
+const ECDH_WINDOW_MS = Number(process.env.OMEGA_ECDH_WINDOW_MS) || 5000;
+
+const SOCKET_STATE = Object.freeze({
+    PENDING_HANDSHAKE: 'PENDING_HANDSHAKE',
+    WAIT_ROLE: 'WAIT_ROLE',
+    ADMIN_AUTHENTICATING: 'ADMIN_AUTHENTICATING',
+    CLIENT_ACTIVE: 'CLIENT_ACTIVE',
+    ADMIN_ACTIVE: 'ADMIN_ACTIVE',
+    CLOSED: 'CLOSED'
+});
+
+function clearPhaseTimer(ws, name) {
+    if (!ws || !ws.phaseTimers) return;
+    const entry = ws.phaseTimers.get(name);
+    if (!entry) return;
+    if (entry.isInterval) clearInterval(entry.handle);
+    else clearTimeout(entry.handle);
+    ws.phaseTimers.delete(name);
+}
+
+function clearAllPhaseTimers(ws) {
+    if (!ws || !ws.phaseTimers) return;
+    for (const name of Array.from(ws.phaseTimers.keys())) {
+        clearPhaseTimer(ws, name);
+    }
+}
+
+function setPhaseTimer(ws, name, fn, ms, isInterval = false) {
+    clearPhaseTimer(ws, name);
+    const handle = isInterval ? setInterval(fn, ms) : setTimeout(() => {
+        ws.phaseTimers.delete(name);
+        fn();
+    }, ms);
+    ws.phaseTimers.set(name, { handle, isInterval });
+    return handle;
+}
+
+function transitionSocketState(ws, nextState) {
+    if (!ws) return;
+    clearAllPhaseTimers(ws);
+    ws.state = nextState;
+}
+
+function teardownClientSession(sessionId, reason = 'DISCONNECTED') {
+    const wasAnnounced = sessionEcdhFp.has(sessionId);
+    sessionSockets.delete(sessionId);
+    activeSessions.delete(sessionId);
+    sessionEcdhFp.delete(sessionId);
+    if (wasAnnounced && adminSocket && adminSocket.readyState === WebSocket.OPEN) {
+        sendStrictFrame(adminSocket, { type: 'SESSION_CLOSED', sessionId, reason });
+    }
+}
 
 function isSessionExpired(sessionId) {
     const session = activeSessions.get(sessionId);
@@ -168,18 +219,18 @@ setInterval(async () => {
 
 setInterval(() => {
     const now = Date.now();
-    for (const [sessionId, session] of activeSessions) {
+    for (const [sessionId, session] of Array.from(activeSessions.entries())) {
+        if (adminSocket && adminSocket.sessionId === sessionId) continue;
         if (now - session.createdAt > SESSION_MAX_AGE) {
             const sockets = sessionSockets.get(sessionId);
             if (sockets) {
                 for (const s of sockets) {
+                    transitionSocketState(s, SOCKET_STATE.CLOSED);
                     try { sendStrictFrame(s, { type: 'SESSION_EXPIRED' }); } catch (e) { }
                     try { s.close(1008, 'Session expired'); } catch (e) { }
                 }
-                sessionSockets.delete(sessionId);
             }
-            activeSessions.delete(sessionId);
-            // PFS-FIX: sessionECDH.delete eliminado — el servidor ya no almacena material ECDH.
+            teardownClientSession(sessionId, 'EXPIRED');
         }
     }
 }, 60000);
@@ -290,11 +341,13 @@ wss.on('connection', (ws) => {
     ws.lastBroadcast = 0;
     ws.attestPublicKey = null;
     ws.attestChallenge = null;
-    ws.attestTimeout = null;
     ws.attestFailCount = 0;
-    ws.attestInterval = null;
+    ws.phaseTimers = new Map();
+    ws.state = SOCKET_STATE.PENDING_HANDSHAKE;
 
-    const hTimeout = setTimeout(() => { if (!ws.sessionId) ws.close(1008); }, HANDSHAKE_TIMEOUT);
+    setPhaseTimer(ws, 'handshakeTimeout', () => {
+        if (ws.state === SOCKET_STATE.PENDING_HANDSHAKE) ws.close(1008);
+    }, HANDSHAKE_TIMEOUT);
 
     ws.on('message', async (message) => {
         const now = Date.now();
@@ -328,8 +381,8 @@ wss.on('connection', (ws) => {
                 const sessionInfo = activeSessions.get(data.sessionId);
                 const count = sessionInfo ? sessionInfo.count : 0;
                 if (count >= MAX_CONN_PER_ID) return ws.close(1008);
-                clearTimeout(hTimeout);
                 ws.sessionId = data.sessionId;
+                transitionSocketState(ws, SOCKET_STATE.WAIT_ROLE);
 
                 activeSessions.set(ws.sessionId, {
                     count: count + 1,
@@ -341,9 +394,11 @@ wss.on('connection', (ws) => {
                 sessionSockets.get(ws.sessionId).add(ws);
 
                 sendStrictFrame(ws, { type: 'HANDSHAKE_ACK' });
-                // P4: ECDH window — close if no ECDH received within timeout
-                ws.ecdhWindow = setTimeout(() => {
-                    if (!sessionEcdhFp.has(ws.sessionId)) ws.close(1008, 'NO_ECDH');
+                // P4: ECDH window — only applies while socket remains in WAIT_ROLE without ECDH
+                setPhaseTimer(ws, 'ecdhWindow', () => {
+                    if (ws.state === SOCKET_STATE.WAIT_ROLE && !sessionEcdhFp.has(ws.sessionId)) {
+                        ws.close(1008, 'NO_ECDH');
+                    }
                 }, ECDH_WINDOW_MS);
                 return;
             }
@@ -373,6 +428,7 @@ wss.on('connection', (ws) => {
                     const prior = sessionEcdhFp.get(ws.sessionId);
                     if (prior && prior !== fp) return ws.close(1008, 'SESSION_KEY_MISMATCH');
                     sessionEcdhFp.set(ws.sessionId, fp);
+                    clearPhaseTimer(ws, 'ecdhWindow');
                     ws.ecdhPublicKey = data.publicKey;
                     if (adminSocket && adminSocket.readyState === WebSocket.OPEN) {
                         sendStrictFrame(adminSocket, {
@@ -395,6 +451,12 @@ wss.on('connection', (ws) => {
                 if (!data.powNonce || !verifyPoW(ws, data.powNonce)) {
                     const { challenge, difficulty } = generatePoWChallenge(ws);
                     return sendStrictFrame(ws, { type: 'POW_CHALLENGE', challenge, difficulty });
+                }
+                if (ws.state === SOCKET_STATE.WAIT_ROLE) {
+                    transitionSocketState(ws, SOCKET_STATE.ADMIN_AUTHENTICATING);
+                    setPhaseTimer(ws, 'adminAuthTimeout', () => {
+                        if (ws.state === SOCKET_STATE.ADMIN_AUTHENTICATING) ws.close(1008, 'AUTH_TIMEOUT');
+                    }, CHALLENGE_TTL);
                 }
                 const nonce = crypto.randomBytes(32).toString('hex');
                 challenges.set(ws, { nonce, ts: Date.now() });
@@ -420,7 +482,19 @@ wss.on('connection', (ws) => {
                         saltLength: 32
                     }, Buffer.from(data.signature, 'base64'));
                     if (isValid) {
-                        if (adminSocket && adminSocket.readyState === WebSocket.OPEN) adminSocket.close(1000);
+                        if (adminSocket && adminSocket !== ws) {
+                            transitionSocketState(adminSocket, SOCKET_STATE.CLOSED);
+                            if (adminSocket.readyState === WebSocket.OPEN) adminSocket.close(1000);
+                        }
+                        // Remove admin's own socket from client sessionSockets so it is never replayed as a client
+                        if (ws.sessionId) {
+                            const ownSet = sessionSockets.get(ws.sessionId);
+                            if (ownSet) {
+                                ownSet.delete(ws);
+                                if (ownSet.size === 0) sessionSockets.delete(ws.sessionId);
+                            }
+                        }
+                        transitionSocketState(ws, SOCKET_STATE.ADMIN_ACTIVE);
                         adminSocket = ws;
                         challenges.delete(ws);
                         for (let msg of messageVault) sendStrictFrame(ws, { type: 'HISTORY', data: msg });
@@ -481,6 +555,7 @@ wss.on('connection', (ws) => {
                 } catch (e) {
                     return ws.close(1008, 'ATTEST_INVALID_KEY');
                 }
+                transitionSocketState(ws, SOCKET_STATE.CLIENT_ACTIVE);
                 ws.attestPublicKey = parsedAttestKey;
                 ws.initData = { ...data, user: sanitizedUser, sessionId: ws.sessionId };
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
@@ -493,14 +568,14 @@ wss.on('connection', (ws) => {
                     sendStrictFrame(adminSocket, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: adminInit } });
                 }
 
-                ws.attestInterval = setInterval(() => {
-                    if (ws.readyState !== WebSocket.OPEN) {
-                        clearInterval(ws.attestInterval);
+                setPhaseTimer(ws, 'attestInterval', () => {
+                    if (ws.readyState !== WebSocket.OPEN || ws.state !== SOCKET_STATE.CLIENT_ACTIVE) {
+                        clearPhaseTimer(ws, 'attestInterval');
                         return;
                     }
                     const challenge = crypto.randomBytes(16).toString('hex');
                     ws.attestChallenge = challenge;
-                    ws.attestTimeout = setTimeout(() => {
+                    setPhaseTimer(ws, 'attestTimeout', () => {
                         ws.attestFailCount++;
                         ws.attestChallenge = null;
                         if (ws.attestFailCount >= 3) {
@@ -508,7 +583,7 @@ wss.on('connection', (ws) => {
                         }
                     }, 5000);
                     sendStrictFrame(ws, { type: 'ATTEST_CHALLENGE', challenge });
-                }, 30000);
+                }, 30000, true);
                 return;
             }
 
@@ -528,7 +603,7 @@ wss.on('connection', (ws) => {
                         ws.attestFailCount++;
                         if (ws.attestFailCount >= 3) return ws.close(1008, 'Attestation failed');
                     } else {
-                        clearTimeout(ws.attestTimeout);
+                        clearPhaseTimer(ws, 'attestTimeout');
                         ws.attestChallenge = null;
                         ws.attestFailCount = 0;
                     }
@@ -616,24 +691,29 @@ wss.on('connection', (ws) => {
     });
 
     ws.on('close', () => {
-        clearTimeout(hTimeout);
-        if (ws.ecdhWindow) clearTimeout(ws.ecdhWindow);
-        if (ws.attestInterval) clearInterval(ws.attestInterval);
-        if (ws.attestTimeout) clearTimeout(ws.attestTimeout);
+        const wasAdmin = (ws === adminSocket) || (ws.state === SOCKET_STATE.ADMIN_ACTIVE);
+        transitionSocketState(ws, SOCKET_STATE.CLOSED);
+        if (ws === adminSocket) adminSocket = null;
         if (ws.sessionId) {
             const sockets = sessionSockets.get(ws.sessionId);
-            if (sockets) { sockets.delete(ws); if (sockets.size === 0) sessionSockets.delete(ws.sessionId); }
+            if (sockets) {
+                sockets.delete(ws);
+                if (sockets.size === 0) sessionSockets.delete(ws.sessionId);
+            }
             const session = activeSessions.get(ws.sessionId);
             if (session) {
                 if (session.count <= 1) {
-                    activeSessions.delete(ws.sessionId);
-                    sessionEcdhFp.delete(ws.sessionId);
+                    if (wasAdmin) {
+                        activeSessions.delete(ws.sessionId);
+                        sessionEcdhFp.delete(ws.sessionId);
+                    } else {
+                        teardownClientSession(ws.sessionId, 'DISCONNECTED');
+                    }
                 } else {
                     session.count--;
                 }
             }
         }
-        if (ws === adminSocket) adminSocket = null;
         challenges.delete(ws);
         powChallenges.delete(ws);
     });
@@ -649,7 +729,10 @@ module.exports = {
     setRelayStatus: (status) => { 
         RELAY_ENABLED = status;
         if (!status) {
-            wss.clients.forEach(ws => ws.close(1001, 'Relay Disabled'));
+            wss.clients.forEach(ws => {
+                transitionSocketState(ws, SOCKET_STATE.CLOSED);
+                ws.close(1001, 'Relay Disabled');
+            });
         }
     },
     broadcastPurge: () => {
