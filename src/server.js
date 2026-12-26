@@ -228,19 +228,19 @@ app.use((req, res, next) => {
     next();
 });
 
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, '../public/index.html')));
+app.get('/', (req, res) => res.sendFile('index.html', { root: path.join(__dirname, '../public') }));
 
 // P1: Serve admin assets from admin/ directory (not public/)
 app.get('/admin-client.js', (req, res) => {
-    res.sendFile(path.join(__dirname, '../admin/admin-client.js'));
+    res.sendFile('admin-client.js', { root: path.join(__dirname, '../admin') });
 });
 app.get('/admin-sw.js', (req, res) => {
-    res.sendFile(path.join(__dirname, '../admin/admin-sw.js'));
+    res.sendFile('admin-sw.js', { root: path.join(__dirname, '../admin') });
 });
 
 app.get('/:token', (req, res, next) => {
     if (isValidAdminPath(req.params.token))
-        return res.sendFile(path.join(__dirname, '../admin/admin.html'));
+        return res.sendFile('admin.html', { root: path.join(__dirname, '../admin') });
     next();
 });
 app.use(express.static(path.join(__dirname, '../public')));
