@@ -126,6 +126,14 @@ async function testWorkerTransferIdAndCleanup() {
     assert.strictEqual(results.length, 4, 'All 4 chunks across both transfers of report.zip must succeed');
     assert.strictEqual(posted.filter(m => m.type === 'ERROR').length, 0, 'Zero CHUNK_REPLAY errors expected');
     assert.strictEqual(Object.keys(vm.runInContext('fileChunkCounters', sandbox)).length, 0, 'fileChunkCounters must clean up after final chunk');
+
+    const ivMsg = crypto.randomBytes(12);
+    const plainMsg = Buffer.from(JSON.stringify({ p: JSON.stringify({ text: 'hello operator' }), c: 1, t: Date.now() }));
+    const ctMsg = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: ivMsg }, aesKey, plainMsg));
+    await sandbox.self.onmessage({ data: { type: 'DECRYPT_MSG', payload: Array.from(Buffer.concat([ivMsg, Buffer.from(ctMsg)])), isHistory: false } });
+    const msgRes = posted.find(m => m.type === 'DECRYPT_MSG_RESULT');
+    assert.ok(msgRes && JSON.parse(msgRes.payload).text === 'hello operator', 'DECRYPT_MSG must decrypt operator text without file AAD');
+
     console.log('[PASS] Test 1: Same filename re-sent twice with distinct transferIds succeeds and cleans up counters');
 }
 

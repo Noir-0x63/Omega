@@ -124,8 +124,7 @@ self.onmessage = async (e) => {
             self.postMessage({ type: 'ENCRYPT_VAULT_RESULT', payload: secureBufferToBase64(encData), msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_MSG') {
-            const aad = new TextEncoder().encode(`${d.transferId || ''}:${d.chunkIndex}:${d.totalChunks}:${d.filename || ''}`);
-            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload), aad);
+            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
             const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
             decBuf.fill(0);
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
