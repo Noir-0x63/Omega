@@ -16,6 +16,7 @@ let VAULT_FILE = path.join(dataDir, 'vault.json');
 const MAX_VAULT_SIZE = 5000;
 const CHALLENGE_TTL = 30000;
 const MSG_RATE_LIMIT = 50;
+const ADMIN_RATE_LIMIT = 600;
 const BROADCAST_LIMIT_MS = 500;
 const HANDSHAKE_TIMEOUT = 20000;
 const MAX_CONN_PER_ID = 2;
@@ -357,7 +358,8 @@ wss.on('connection', (ws) => {
         const now = Date.now();
 
         if (now - ws.lastReset > 10000) { ws.msgCount = 0; ws.lastReset = now; }
-        if (++ws.msgCount > MSG_RATE_LIMIT) return ws.close(1008);
+        const effectiveRateLimit = (ws === adminSocket) ? ADMIN_RATE_LIMIT : MSG_RATE_LIMIT;
+        if (++ws.msgCount > effectiveRateLimit) return ws.close(1008);
         if (message.length !== 4096) return;
 
         try {
@@ -627,6 +629,9 @@ wss.on('connection', (ws) => {
             if (data.type === 'ASYNC_MSG' || data.type === 'SERVER_MSG' || data.type === 'FILE_META' || data.type === 'FILE_CHUNK' || data.type === 'BROADCAST') {
                 // P7: Only admin can send files
                 if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && ws !== adminSocket) return;
+                if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && data.transferId !== undefined) {
+                    if (typeof data.transferId !== 'string' || !/^[a-f0-9]{32}$/.test(data.transferId)) return;
+                }
                 // L3: Non-admin without INIT cannot send messages
                 if (ws !== adminSocket && !ws.initData) return;
                 const isFromAdmin = (ws === adminSocket);

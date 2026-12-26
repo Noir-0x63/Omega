@@ -199,15 +199,18 @@ self.onmessage = async (e) => {
             self.postMessage({ type: 'DECRYPT_MSG_RESULT', payload: decodedObj.p, msgId: d.msgId, isHistory: Boolean(d.isHistory) });
 
         } else if (d.type === 'DECRYPT_FILE_CHUNK') {
-            // P8/C2: FILE_CHUNK counter — reject replay
-            const fileId = d.filename;
-            if (fileChunkCounters[fileId] !== undefined && d.chunkIndex <= fileChunkCounters[fileId]) {
-                self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY' });
+            // P8/C2 + ARQ-04: Key anti-replay counter by unique transferId (fallback filename)
+            const transferKey = d.transferId || d.filename;
+            if (fileChunkCounters[transferKey] !== undefined && d.chunkIndex <= fileChunkCounters[transferKey]) {
+                self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY', transferId: d.transferId, filename: d.filename });
                 return;
             }
             const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
-            fileChunkCounters[fileId] = d.chunkIndex;
-            self.postMessage({ type: 'DECRYPT_FILE_CHUNK_RESULT', chunkIndex: d.chunkIndex, totalChunks: d.totalChunks, filename: d.filename, payload: decBuf.buffer }, [decBuf.buffer]);
+            fileChunkCounters[transferKey] = d.chunkIndex;
+            if (typeof d.totalChunks === 'number' && d.chunkIndex >= d.totalChunks - 1) {
+                delete fileChunkCounters[transferKey];
+            }
+            self.postMessage({ type: 'DECRYPT_FILE_CHUNK_RESULT', transferId: d.transferId, chunkIndex: d.chunkIndex, totalChunks: d.totalChunks, filename: d.filename, payload: decBuf.buffer }, [decBuf.buffer]);
         }
     } catch (err) { self.postMessage({ type: 'ERROR', error: 'SEC_FAULT_0x1' }); }
 };

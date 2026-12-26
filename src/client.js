@@ -3,6 +3,17 @@ let worker = null;
 let username = '';
 let userToken = '';
 let pendingFiles = {};
+const activeBlobUrls = new Set();
+
+function revokeAllBlobUrls() {
+    for (const url of activeBlobUrls) {
+        try { URL.revokeObjectURL(url); } catch (e) { }
+    }
+    activeBlobUrls.clear();
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('beforeunload', revokeAllBlobUrls);
+}
 let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
 const MAX_PLAIN_MSG_BYTES = 2400;
@@ -103,6 +114,7 @@ function appendMessage(text, isUser, isHistory = false) {
 
 function handleFileDownload(filename, blob) {
     const url = URL.createObjectURL(blob);
+    activeBlobUrls.add(url);
     const list = document.getElementById('messages');
     const msg = document.createElement('div');
     msg.className = 'msg msg-admin';
@@ -119,9 +131,7 @@ function handleFileDownload(filename, blob) {
         a.href = url;
         a.download = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
         a.click();
-        URL.revokeObjectURL(url);
-        btn.disabled = true;
-        btn.textContent = 'DOWNLOADED';
+        btn.textContent = 'DOWNLOAD AGAIN';
     };
     msg.appendChild(btn);
     list.appendChild(msg);
@@ -184,6 +194,7 @@ async function computeECDHSharedSecret(serverPublicKeyHex) {
 
 function initWorker() {
     return new Promise(async (resolve, reject) => {
+        let initSettled = false;
         try {
             const response = await fetch('omega-worker.js');
             if (!response.ok) throw new Error('Failed to fetch cryptographic engine');
@@ -209,6 +220,7 @@ function initWorker() {
                     document.querySelectorAll('.active').forEach(e => e.classList.remove('active'));
                     document.getElementById('chat-screen').classList.add('active');
                     setChatConnectedUi(true, 'CONNECTED');
+                    initSettled = true;
                     resolve();
                 } else if (data.type === 'ATTEST_RESPONSE') {
                     sendStrictFrame(JSON.stringify({ type: 'ATTEST_RESPONSE', signature: data.signature, challenge: data.challenge }));
@@ -241,9 +253,10 @@ function initWorker() {
                         appendMessage(dec.text, false, Boolean(data.isHistory));
                     } catch (err) { appendMessage(data.payload, false, Boolean(data.isHistory)); }
                 } else if (data.type === 'DECRYPT_FILE_CHUNK_RESULT') {
-                    const { filename, chunkIndex, totalChunks, payload } = data;
-                    if (!pendingFiles[filename]) pendingFiles[filename] = { totalChunks, received: {}, receivedCount: 0 };
-                    const pf = pendingFiles[filename];
+                    const { transferId, filename, chunkIndex, totalChunks, payload } = data;
+                    const key = transferId || filename;
+                    if (!pendingFiles[key]) pendingFiles[key] = { filename, totalChunks, received: {}, receivedCount: 0 };
+                    const pf = pendingFiles[key];
                     pf.received[chunkIndex] = new Uint8Array(payload);
                     pf.receivedCount++;
                     if (pf.receivedCount === pf.totalChunks) {
@@ -252,10 +265,19 @@ function initWorker() {
                         const full = new Uint8Array(totalLen);
                         let off = 0;
                         for (let i = 0; i < pf.totalChunks; i++) { full.set(pf.received[i], off); off += pf.received[i].byteLength; }
-                        delete pendingFiles[filename];
+                        delete pendingFiles[key];
                         handleFileDownload(filename, new Blob([full]));
                     }
-                } else if (data.type === 'ERROR') { reject(data.error); }
+                } else if (data.type === 'ERROR') {
+                    if (!initSettled) {
+                        initSettled = true;
+                        reject(data.error);
+                    } else {
+                        const key = data.transferId || data.filename;
+                        if (key && pendingFiles[key]) delete pendingFiles[key];
+                        appendSystemMessage('CRYPTO/TRANSFER ERROR: ' + data.error);
+                    }
+                }
             };
             // PARCHE VULN-1: Pasar el secreto ECDH efímero al Worker para el KDF de dos etapas.
             // ecdhSharedSecret es Uint8Array generada por el ECDH de esta sesión.
@@ -367,10 +389,11 @@ async function connect() {
                 } else if (record.type === 'FILE_META') {
                     appendMessage(`INCOMING FILE: ${record.filename} (${record.totalChunks} chunks, ${record.fileSize} bytes)`, false);
                 } else if (record.type === 'FILE_CHUNK') {
-                    worker.postMessage({ type: 'DECRYPT_FILE_CHUNK', payload: Array.from(base64ToBuffer(record.encData)), chunkIndex: record.chunkIndex, totalChunks: record.totalChunks, filename: record.filename });
+                    worker.postMessage({ type: 'DECRYPT_FILE_CHUNK', transferId: record.transferId, payload: Array.from(base64ToBuffer(record.encData)), chunkIndex: record.chunkIndex, totalChunks: record.totalChunks, filename: record.filename });
                 }
             } else if (frame.type === 'PURGE_EVENT') {
                 clearInterval(attestationInterval);
+                revokeAllBlobUrls();
                 document.querySelectorAll('.active').forEach(e => e.classList.remove('active'));
                 document.getElementById('purge-screen').classList.add('active');
                 if (ws) ws.close();

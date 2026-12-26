@@ -188,6 +188,14 @@ function setAdminConnectedUi(connected, label) {
     if (sendBtn) sendBtn.disabled = !connected;
     if (msgInput) msgInput.disabled = !connected;
     if (purgeBtn) purgeBtn.disabled = !connected;
+    updateFileUploadButtonState();
+}
+
+function updateFileUploadButtonState() {
+    const zipBtn = document.getElementById('send-zip-btn');
+    if (!zipBtn) return;
+    const isConnected = Boolean(ws && ws.readyState === WebSocket.OPEN);
+    zipBtn.disabled = !(isConnected && selectedSessionId && users[selectedSessionId] && users[selectedSessionId].symmetricKey);
 }
 
 // P6: PoW solver for admin authentication
@@ -400,6 +408,7 @@ function updateUserList() {
         };
         list.appendChild(d);
     }
+    updateFileUploadButtonState();
 }
 
 function renderMessages() {
@@ -485,6 +494,7 @@ function stripExifData(arrayBuffer) {
         if (marker === 0xD9) { chunks.push(new Uint8Array(arrayBuffer, offset, 2)); break; }
         if (offset + 3 >= arrayBuffer.byteLength) break;
         const segLen = view.getUint16(offset + 2);
+        if (segLen < 2 || offset + 2 + segLen > arrayBuffer.byteLength) break;
         if (marker === 0xE1 || marker === 0xED) { offset += 2 + segLen; continue; }
         chunks.push(new Uint8Array(arrayBuffer, offset, 2 + segLen));
         offset += 2 + segLen;
@@ -499,6 +509,7 @@ function stripExifData(arrayBuffer) {
 
 async function sendFileToUser(file, targetSession, symmetricKey) {
     const CHUNK_SIZE = 2048;
+    const transferId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     let arrayBuffer = await file.arrayBuffer();
     if (/\.(jpe?g)$/i.test(file.name)) {
         arrayBuffer = stripExifData(arrayBuffer);
@@ -506,15 +517,28 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
     const totalBytes = arrayBuffer.byteLength;
     const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE) || 1;
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    messages.push({ from: 'ADMIN', to: targetSession, text: `Sending: ${safeName}` });
+    const metaRes = sendStrictFrame({ type: 'FILE_META', transferId, targetSession, filename: safeName, totalChunks, fileSize: totalBytes });
+    if (!metaRes.ok) {
+        messages.push({ from: 'SYSTEM', to: targetSession, text: `FILE NOT SENT (${metaRes.reason}): ${safeName}` });
+        if (selectedSessionId === targetSession) renderMessages();
+        return;
+    }
+    messages.push({ from: 'ADMIN', to: targetSession, text: `Sending: ${safeName} (${totalChunks} chunks)` });
     if (selectedSessionId === targetSession) renderMessages();
-    sendStrictFrame({ type: 'FILE_META', targetSession, filename: safeName, totalChunks, fileSize: totalBytes });
     for (let i = 0; i < totalChunks; i++) {
+        while (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount > 65536) {
+            await new Promise(r => setTimeout(r, 15));
+        }
         const offset = i * CHUNK_SIZE;
         const chunk = new Uint8Array(arrayBuffer, offset, Math.min(CHUNK_SIZE, totalBytes - offset));
         const encrypted = await encryptAesGcm(chunk, symmetricKey);
-        sendStrictFrame({ type: 'FILE_CHUNK', targetSession, filename: safeName, chunkIndex: i, totalChunks, encData: bufferToBase64(encrypted) });
-        if (i % 10 === 9) await new Promise(r => setTimeout(r, 10));
+        const chunkRes = sendStrictFrame({ type: 'FILE_CHUNK', transferId, targetSession, filename: safeName, chunkIndex: i, totalChunks, encData: bufferToBase64(encrypted) });
+        if (!chunkRes.ok) {
+            messages.push({ from: 'SYSTEM', to: targetSession, text: `TRANSFER ABORTED (${chunkRes.reason}) AT CHUNK ${i + 1}/${totalChunks}: ${safeName}` });
+            if (selectedSessionId === targetSession) renderMessages();
+            return;
+        }
+        if (i % 16 === 15) await new Promise(r => setTimeout(r, 15));
     }
 }
 
