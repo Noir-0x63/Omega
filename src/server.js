@@ -17,7 +17,6 @@ const PURGE_INTERVAL_MS = Number(process.env.OMEGA_PURGE_INTERVAL_MS) || 8640000
 const CHALLENGE_TTL = 30000;
 const MSG_RATE_LIMIT = 50;
 const ADMIN_RATE_LIMIT = 600;
-const BROADCAST_LIMIT_MS = 500;
 const HANDSHAKE_TIMEOUT = 20000;
 const MAX_CONN_PER_ID = 2;
 const MAX_TOTAL_CONN = 500;
@@ -502,7 +501,7 @@ wss.on('connection', (ws) => {
             if (data.type === 'ASYNC_MSG' || data.type === 'SERVER_MSG' || data.type === 'FILE_META' || data.type === 'FILE_CHUNK' || data.type === 'BROADCAST') {
 
                 if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && ws !== adminSocket) return;
-                if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && data.transferId !== undefined) {
+                if (data.type === 'FILE_META' || data.type === 'FILE_CHUNK') {
                     if (typeof data.transferId !== 'string' || !/^[a-f0-9]{32}$/.test(data.transferId)) return;
                 }
 
