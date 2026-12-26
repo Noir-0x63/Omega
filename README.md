@@ -19,7 +19,8 @@ The relay identity is **volatile**: a new `.onion` address is generated on every
 - **Client attestation:** ECDSA P-256, verified by the server every 30 s.
 - **Anti-DoS:** adaptive proof of work (PoW) of 16–24 bits.
 - **Anti-traffic-analysis:** fixed-size frames, padding, and stochastic noise.
-- **Memory:** plaintext buffers are overwritten after use.
+- **Memory:** plaintext buffers and ephemeral ECDH secrets are overwritten after use.
+- **Browser integrity model (TOFU):** Worker SHA-512 verification and Service Worker pinning defend against cache/in-transit tampering; they do not protect against a compromised relay that simultaneously serves modified HTML and scripts.
 
 ## Requirements
 

@@ -190,17 +190,20 @@ app.use((req, res, next) => {
 
 app.get('/', (req, res) => res.sendFile('index.html', { root: path.join(__dirname, '../public') }));
 
-app.get('/admin-client.js', (req, res) => {
-    res.sendFile('admin-client.js', { root: path.join(__dirname, '../admin') });
-});
-app.get('/admin-sw.js', (req, res) => {
-    res.sendFile('admin-sw.js', { root: path.join(__dirname, '../admin') });
-});
-
-app.get('/:token', (req, res, next) => {
+app.get('/:token/admin-client.js', (req, res, next) => {
     if (isValidAdminPath(req.params.token))
-        return res.sendFile('admin.html', { root: path.join(__dirname, '../admin') });
+        return res.sendFile('admin-client.js', { root: path.join(__dirname, '../admin') });
     next();
+});
+app.get('/:token/admin-sw.js', (req, res, next) => {
+    if (isValidAdminPath(req.params.token))
+        return res.sendFile('admin-sw.js', { root: path.join(__dirname, '../admin') });
+    next();
+});
+app.get('/:token', (req, res, next) => {
+    if (!isValidAdminPath(req.params.token)) return next();
+    if (!req.originalUrl.endsWith('/')) return res.redirect(302, `/${req.params.token}/`);
+    return res.sendFile('admin.html', { root: path.join(__dirname, '../admin') });
 });
 app.use(express.static(path.join(__dirname, '../public')));
 

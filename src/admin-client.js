@@ -496,6 +496,6 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
         zipBtn.addEventListener('click', function () { zipInput.click(); });
     }
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/admin-sw.js').catch(function (err) { console.warn('[ADMIN] [SW_REG_ERR]', err && err.message ? err.message : err); });
+        navigator.serviceWorker.register('./admin-sw.js', { scope: './' }).catch(function (err) { console.warn('[ADMIN] [SW_REG_ERR]', err && err.message ? err.message : err); });
     }
 })();
