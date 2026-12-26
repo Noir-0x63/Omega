@@ -242,6 +242,7 @@ function cmdBuild() {
     const adminHtmlRaw = fs.readFileSync(rootPath('src', 'admin.html'), 'utf8');
     const adminHtmlBuilt = adminHtmlRaw.replace('__HASH_ADMIN_CLIENT__', adminClientSri);
     const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlBuilt).digest('hex');
+    const adminHtmlSri = crypto.createHash('sha512').update(adminHtmlBuilt).digest('base64');
 
     const adminSwCode = `const PINNED = {
       'admin.html': '${adminHtmlHash}',
@@ -279,7 +280,7 @@ function cmdBuild() {
     log(`Admin route: /${todayAdminPath}`);
     log(`Expires in ${minutesLeft} min`);
     log('SRI admin-client.js: sha512-' + adminClientSri);
-    log('SRI admin.html: sha512-' + adminHtmlHash);
+    log('SRI admin.html: sha512-' + adminHtmlSri);
     log('SW Pin hashes embedded.');
     console.log('');
 }
