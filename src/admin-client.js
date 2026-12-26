@@ -1,5 +1,5 @@
 const { bufferToBase64, base64ToBuffer, hexToBuffer } = require('./shared/encoding');
-const { deriveKey: deriveKeyShared, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
+const { buildTextAad, deriveSessionKeys, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
 const { encodeStrictFrameString, decodeStrictFrame } = require('./shared/framing');
 
 let ws = null;
@@ -65,7 +65,7 @@ async function computeAdminECDHSecret(adminKeyPair, clientPublicKeyHex) {
     const sharedBits = await crypto.subtle.deriveBits(
         { name: 'ECDH', public: clientKey }, adminKeyPair.privateKey, 256
     );
-    return Array.from(new Uint8Array(sharedBits));
+    return new Uint8Array(sharedBits);
 }
 
 let pendingEncFile = null;
@@ -92,9 +92,8 @@ document.getElementById('file-input').onchange = async (e) => {
 
 document.getElementById('pem-upload').onclick = () => document.getElementById('file-input').click();
 
-function deriveKey(token, salt, ecdhSecret) {
-    const secret = (ecdhSecret && ecdhSecret.length > 0) ? ecdhSecret : null;
-    return deriveKeyShared(crypto.subtle, token, salt, secret);
+function deriveKeys(token, sid, ecdhSecret) {
+    return deriveSessionKeys(crypto.subtle, token, sid, ecdhSecret);
 }
 
 function decryptAesGcm(buf, key, additionalData) {
@@ -136,7 +135,7 @@ function updateFileUploadButtonState() {
     const zipBtn = document.getElementById('send-zip-btn');
     if (!zipBtn) return;
     const isConnected = Boolean(ws && ws.readyState === WebSocket.OPEN);
-    zipBtn.disabled = !(isConnected && selectedSessionId && users[selectedSessionId] && users[selectedSessionId].symmetricKey);
+    zipBtn.disabled = !(isConnected && selectedSessionId && users[selectedSessionId] && users[selectedSessionId].keys);
 }
 
 function solvePoW(challenge, difficulty) {
@@ -236,9 +235,10 @@ function connectAdmin() {
                         if (Math.abs(Date.now() - initData.ts) > 600000) return;
 
                         const ecdhSecret = sessionECDHSecrets[sessId];
-                        if (!ecdhSecret || !Array.isArray(ecdhSecret) || ecdhSecret.length < 32) {
+                        if (!ecdhSecret || ecdhSecret.length < 32) {
                             return;
                         }
+                        delete sessionECDHSecrets[sessId];
 
                         const expectedClientFp = sessionEcdhPubHex[sessId]
                             ? bufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId])))
@@ -258,7 +258,7 @@ function connectAdmin() {
                             clientEcdhFp: clientFp,
                             username: initData.username,
 
-                            symmetricKey: await deriveKey(initData.token, initData.sessionId || sessId, ecdhSecret),
+                            keys: await deriveKeys(initData.token, initData.sessionId || sessId, ecdhSecret),
                             receiveCounter: 0,
                             sendCounter: 0,
                             lastInitTs: initData.ts
@@ -271,8 +271,9 @@ function connectAdmin() {
                         const sessHash = msg.s;
                         const sessId = hashToId[sessHash] || sessHash;
                         const u = users[sessId];
-                        if (!u || !u.symmetricKey) return;
-                        const decBuf = await decryptAesGcm(base64ToBuffer(msg.payload), u.symmetricKey);
+                        if (!u || !u.keys) return;
+                        const aad = buildTextAad(sessId, 'c2a', 'ASYNC_MSG');
+                        const decBuf = await decryptAesGcm(base64ToBuffer(msg.payload), u.keys.c2aKey, aad);
                         const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
                         crypto.getRandomValues(decBuf);
                         if (decodedObj.c <= u.receiveCounter) return;
@@ -343,7 +344,8 @@ async function sendEncryptedTextToSession(sid, u, text) {
     const payload = JSON.stringify({ user: 'ADMIN', text });
     const wrapped = JSON.stringify({ p: payload, c: nextCounter, t: Date.now() });
     const plainBuf = new TextEncoder().encode(wrapped);
-    const encBuf = await encryptAesGcm(plainBuf, u.symmetricKey);
+    const aad = buildTextAad(sid, 'a2c', 'SERVER_MSG');
+    const encBuf = await encryptAesGcm(plainBuf, u.keys.a2cKey, aad);
     crypto.getRandomValues(plainBuf);
     const res = sendStrictFrame({ type: 'SERVER_MSG', targetSession: sid, payload: bufferToBase64(encBuf) });
     if (res.ok) u.sendCounter = nextCounter;
@@ -368,7 +370,7 @@ document.getElementById('admin-chat-form').addEventListener('submit', async (e) 
         return;
     }
     if (selectedSessionId === null) {
-        const targets = Object.entries(users).filter(([, u]) => u && u.symmetricKey);
+        const targets = Object.entries(users).filter(([, u]) => u && u.keys);
         if (targets.length === 0) {
             messages.push({ from: 'SYSTEM', to: 'ALL', text: 'NO ACTIVE USERS FOR BROADCAST' });
             renderMessages();
@@ -392,7 +394,7 @@ document.getElementById('admin-chat-form').addEventListener('submit', async (e) 
         return;
     }
     const u = users[selectedSessionId];
-    if (!u || !u.symmetricKey) return;
+    if (!u || !u.keys) return;
     const res = await sendEncryptedTextToSession(selectedSessionId, u, text);
     if (!res.ok) {
         messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'MESSAGE NOT SENT (' + res.reason + ')' });
@@ -419,8 +421,8 @@ document.getElementById('zip-upload').onchange = async (e) => {
     const file = e.target.files[0];
     if (!file || !selectedSessionId) { e.target.value = ''; return; }
     const u = users[selectedSessionId];
-    if (!u || !u.symmetricKey) { e.target.value = ''; return; }
-    await sendFileToUser(file, selectedSessionId, u.symmetricKey);
+    if (!u || !u.keys) { e.target.value = ''; return; }
+    await sendFileToUser(file, selectedSessionId, u.keys.fileKey);
     e.target.value = '';
 };
 

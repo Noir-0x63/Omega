@@ -105,7 +105,7 @@ async function testWorkerTransferIdAndCleanup() {
     vm.runInContext(workerSrc, sandbox);
 
     const aesKey = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    vm.runInContext(`localKey = aesKey; initResolver();`, Object.assign(sandbox, { aesKey }));
+    vm.runInContext(`currentSessionId = 'sid-arq04'; sessionKeys = { c2aKey: aesKey, a2cKey: aesKey, fileKey: aesKey }; initResolver();`, Object.assign(sandbox, { aesKey }));
 
     async function makeChunkPayload(buf, transferId, chunkIndex, totalChunks, filename) {
         const iv = crypto.randomBytes(12);
@@ -129,7 +129,8 @@ async function testWorkerTransferIdAndCleanup() {
 
     const ivMsg = crypto.randomBytes(12);
     const plainMsg = Buffer.from(JSON.stringify({ p: JSON.stringify({ text: 'hello operator' }), c: 1, t: Date.now() }));
-    const ctMsg = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: ivMsg }, aesKey, plainMsg));
+    const msgAad = new TextEncoder().encode('sid-arq04:a2c:SERVER_MSG');
+    const ctMsg = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: ivMsg, additionalData: msgAad }, aesKey, plainMsg));
     await sandbox.self.onmessage({ data: { type: 'DECRYPT_MSG', payload: Array.from(Buffer.concat([ivMsg, Buffer.from(ctMsg)])), isHistory: false } });
     const msgRes = posted.find(m => m.type === 'DECRYPT_MSG_RESULT');
     assert.ok(msgRes && JSON.parse(msgRes.payload).text === 'hello operator', 'DECRYPT_MSG must decrypt operator text without file AAD');

@@ -71,8 +71,8 @@ async function run() {
     const sidA = 'a'.repeat(32);
     const sidB = 'b'.repeat(32);
     vm.runInContext(`
-        users[sidA] = { username: 'alice', symmetricKey: keyA, receiveCounter: 0, sendCounter: 0 };
-        users[sidB] = { username: 'bob', symmetricKey: keyB, receiveCounter: 0, sendCounter: 0 };
+        users[sidA] = { username: 'alice', keys: { c2aKey: keyA, a2cKey: keyA, fileKey: keyA }, receiveCounter: 0, sendCounter: 0 };
+        users[sidB] = { username: 'bob', keys: { c2aKey: keyB, a2cKey: keyB, fileKey: keyB }, receiveCounter: 0, sendCounter: 0 };
         selectedSessionId = null;
     `, Object.assign(sandbox, { sidA, sidB, keyA, keyB }));
 
@@ -81,17 +81,18 @@ async function run() {
     assert.strictEqual(sentFrames.length, 2, 'Broadcast must fan out 2 individually encrypted SERVER_MSG frames');
     assert.strictEqual(dom['msg-input'].value, '', 'Input must clear after successful broadcast');
 
-    async function decryptFrame(frame, key) {
+    async function decryptFrame(frame, key, sid) {
         const raw = Buffer.from(frame.payload, 'base64');
-        const pt = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12) }, key, raw.subarray(12));
+        const additionalData = new TextEncoder().encode(`${sid}:a2c:SERVER_MSG`);
+        const pt = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12), additionalData }, key, raw.subarray(12));
         return JSON.parse(new TextDecoder().decode(pt));
     }
     const frameA = sentFrames.find(f => f.targetSession === sidA);
     const frameB = sentFrames.find(f => f.targetSession === sidB);
     assert.ok(frameA && frameB);
     assert.notStrictEqual(frameA.payload, frameB.payload, 'Ciphertexts must be distinct per-session E2EE');
-    const decA = await decryptFrame(frameA, keyA);
-    const decB = await decryptFrame(frameB, keyB);
+    const decA = await decryptFrame(frameA, keyA, sidA);
+    const decB = await decryptFrame(frameB, keyB, sidB);
     assert.strictEqual(JSON.parse(decA.p).text, 'System maintenance at 23:00');
     assert.strictEqual(JSON.parse(decB.p).text, 'System maintenance at 23:00');
     assert.strictEqual(decA.c, 1);

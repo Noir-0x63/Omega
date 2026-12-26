@@ -1,7 +1,8 @@
 const { bufferToBase64, base64ToBuffer: base64ToUint8 } = require('./shared/encoding');
-const { deriveKey: deriveKeyShared, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
+const { buildTextAad, deriveSessionKeys, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
 
-let localKey = null;
+let sessionKeys = null;
+let currentSessionId = '';
 let adminPublicKey = null;
 let attestSignKey = null;
 let initResolver;
@@ -11,6 +12,7 @@ let sendCounter = 0;
 let receiveCounter = 0;
 
 const fileChunkCounters = {};
+const completedTransferIds = new Set();
 
 function secureBufferToBase64(buffer) {
     return bufferToBase64(buffer);
@@ -20,8 +22,8 @@ function base64ToBuffer(b64) {
     return base64ToUint8(b64).buffer;
 }
 
-function deriveKey(token, salt, ecdhSecret) {
-    return deriveKeyShared(crypto.subtle, token, salt, ecdhSecret);
+function deriveKeys(token, sessionId, ecdhSecret) {
+    return deriveSessionKeys(crypto.subtle, token, sessionId, ecdhSecret);
 }
 
 async function generateAttestKeyPair() {
@@ -48,13 +50,19 @@ self.onmessage = async (e) => {
     const d = e.data;
     try {
         if (d.type === 'INIT') {
-
-            if (!d.ecdhSecret || !Array.isArray(d.ecdhSecret) || d.ecdhSecret.length < 32) {
+            const secretBytes = d.ecdhSecret instanceof Uint8Array
+                ? d.ecdhSecret
+                : (d.ecdhSecret instanceof ArrayBuffer
+                    ? new Uint8Array(d.ecdhSecret)
+                    : (Array.isArray(d.ecdhSecret) ? new Uint8Array(d.ecdhSecret) : null));
+            if (!secretBytes || secretBytes.byteLength < 32) {
                 self.postMessage({ type: 'ERROR', error: 'SEC_FAULT_NO_ECDH' });
                 return;
             }
 
-            localKey = await deriveKey(d.token, d.sessionId, d.ecdhSecret);
+            currentSessionId = d.sessionId;
+            completedTransferIds.clear();
+            sessionKeys = await deriveKeys(d.token, d.sessionId, secretBytes);
 
             const attestKeyPair = await generateAttestKeyPair();
             attestSignKey = attestKeyPair.privateKey;
@@ -119,12 +127,14 @@ self.onmessage = async (e) => {
             sendCounter++;
             const payloadWithCounter = JSON.stringify({ p: d.payload, c: sendCounter, t: Date.now() });
             const plainBuf = enc.encode(payloadWithCounter);
-            const encData = await aesGcmEncrypt(localKey, plainBuf);
+            const aad = buildTextAad(currentSessionId, 'c2a', 'ASYNC_MSG');
+            const encData = await aesGcmEncrypt(sessionKeys.c2aKey, plainBuf, aad);
             plainBuf.fill(0);
             self.postMessage({ type: 'ENCRYPT_VAULT_RESULT', payload: secureBufferToBase64(encData), msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_MSG') {
-            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
+            const aad = buildTextAad(currentSessionId, 'a2c', 'SERVER_MSG');
+            const decBuf = await aesGcmDecrypt(sessionKeys.a2cKey, new Uint8Array(d.payload), aad);
             const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
             decBuf.fill(0);
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
@@ -134,14 +144,19 @@ self.onmessage = async (e) => {
         } else if (d.type === 'DECRYPT_FILE_CHUNK') {
 
             const transferKey = d.transferId || d.filename;
+            if (completedTransferIds.has(transferKey)) {
+                self.postMessage({ type: 'ERROR', error: 'TRANSFER_REPLAY', transferId: d.transferId, filename: d.filename });
+                return;
+            }
             if (fileChunkCounters[transferKey] !== undefined && d.chunkIndex <= fileChunkCounters[transferKey]) {
                 self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY', transferId: d.transferId, filename: d.filename });
                 return;
             }
             const aad = new TextEncoder().encode(`${d.transferId || ''}:${d.chunkIndex}:${d.totalChunks}:${d.filename || ''}`);
-            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload), aad);
+            const decBuf = await aesGcmDecrypt(sessionKeys.fileKey, new Uint8Array(d.payload), aad);
             fileChunkCounters[transferKey] = d.chunkIndex;
             if (typeof d.totalChunks === 'number' && d.chunkIndex >= d.totalChunks - 1) {
+                completedTransferIds.add(transferKey);
                 delete fileChunkCounters[transferKey];
             }
             self.postMessage({ type: 'DECRYPT_FILE_CHUNK_RESULT', transferId: d.transferId, chunkIndex: d.chunkIndex, totalChunks: d.totalChunks, filename: d.filename, payload: decBuf.buffer }, [decBuf.buffer]);

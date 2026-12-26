@@ -124,12 +124,16 @@ async function testRealAdminToRealWorkerE2EEAndReplay() {
 
     const token = 'secret-session-token-1234';
     const sid = crypto.randomBytes(16).toString('hex');
-    const ecdhSecret = crypto.randomBytes(32);
+    const ecdhSecretAdmin = new Uint8Array(crypto.randomBytes(32));
+    const ecdhSecretWorker = new Uint8Array(ecdhSecretAdmin);
 
-    const adminKey = await adminSb.deriveKey(token, sid, ecdhSecret);
-    const workerKey = await workerSb.deriveKey(token, sid, ecdhSecret);
-    vm.runInContext('localKey = workerKey; initResolver();', Object.assign(workerSb, { workerKey }));
-    const userObj = { name: 'ALICE', symmetricKey: adminKey, sendCounter: 0, receiveCounter: 0 };
+    const adminKeys = await adminSb.deriveKeys(token, sid, ecdhSecretAdmin);
+    assert.ok(ecdhSecretAdmin.every(b => b === 0), 'AUD-06: deriveSessionKeys must zero raw ECDH secret bytes');
+    const workerKeys = await workerSb.deriveKeys(token, sid, ecdhSecretWorker);
+    assert.ok(ecdhSecretWorker.every(b => b === 0), 'AUD-06: worker deriveSessionKeys must zero raw ECDH secret bytes');
+
+    vm.runInContext('currentSessionId = sid; sessionKeys = workerKeys; initResolver();', Object.assign(workerSb, { sid, workerKeys }));
+    const userObj = { name: 'ALICE', keys: adminKeys, sendCounter: 0, receiveCounter: 0 };
     vm.runInContext('users[sid] = userObj;', Object.assign(adminSb, { sid, userObj }));
 
     const sendRes = await adminSb.sendEncryptedTextToSession(sid, userObj, 'operator-to-client-real-e2ee');
@@ -153,11 +157,19 @@ async function testRealAdminToRealWorkerE2EEAndReplay() {
     await workerSb.self.onmessage({ data: { type: 'ENCRYPT_MSG', payload: JSON.stringify({ text: 'client-to-operator-real-e2ee' }), msgId: 'm1' } });
     const encRes = workerPosted.find(m => m.type === 'ENCRYPT_VAULT_RESULT');
     assert.ok(encRes, 'Real omega-worker.js must encrypt client message');
-    const adminDecBuf = await adminSb.decryptAesGcm(new Uint8Array(Buffer.from(encRes.payload, 'base64')), adminKey);
+
+    // AUD-01: Reflection attack — feeding client's own c2a ciphertext back into DECRYPT_MSG MUST FAIL
+    workerPosted.length = 0;
+    await workerSb.self.onmessage({ data: { type: 'DECRYPT_MSG', payload: Array.from(Buffer.from(encRes.payload, 'base64')), isHistory: false } });
+    assert.strictEqual(workerPosted.filter(m => m.type === 'DECRYPT_MSG_RESULT').length, 0, 'AUD-01: Reflected c2a ciphertext must NOT decrypt as a2c');
+    assert.strictEqual(workerPosted.filter(m => m.type === 'ERROR').length, 1, 'AUD-01: Reflected ciphertext must emit ERROR');
+
+    const c2aAad = new TextEncoder().encode(`${sid}:c2a:ASYNC_MSG`);
+    const adminDecBuf = await adminSb.decryptAesGcm(new Uint8Array(Buffer.from(encRes.payload, 'base64')), adminKeys.c2aKey, c2aAad);
     const adminDecObj = JSON.parse(new TextDecoder().decode(adminDecBuf));
     assert.strictEqual(JSON.parse(adminDecObj.p).text, 'client-to-operator-real-e2ee');
 
-    console.log('[PASS] E2E-1: Real admin-client <-> Real omega-worker bidirectional E2EE + replay rejection');
+    console.log('[PASS] E2E-1: Real admin-client <-> Real omega-worker directional E2EE + reflection/replay/zeroize');
 }
 
 async function testRealFileTransferAndAadTampering() {
@@ -167,7 +179,7 @@ async function testRealFileTransferAndAadTampering() {
     const workerSb = loadWorkerSandbox(workerPosted);
 
     const aesKey = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    vm.runInContext('localKey = aesKey; initResolver();', Object.assign(workerSb, { aesKey }));
+    vm.runInContext('currentSessionId = "sid-file"; sessionKeys = { c2aKey: aesKey, a2cKey: aesKey, fileKey: aesKey }; initResolver();', Object.assign(workerSb, { aesKey }));
 
     const fileBytes = crypto.randomBytes(5000);
     const mockFile = { name: 'classified.zip', arrayBuffer: async () => fileBytes.buffer.slice(fileBytes.byteOffset, fileBytes.byteOffset + fileBytes.byteLength) };
@@ -218,7 +230,22 @@ async function testRealFileTransferAndAadTampering() {
     const reassembled = Buffer.concat(results.map(r => Buffer.from(r.payload)));
     assert.ok(reassembled.equals(fileBytes), 'Reassembled file must match original bytes 100%');
 
-    console.log('[PASS] E2E-2: Real sendFileToUser <-> Real omega-worker + AAD tampering rejection (4/4 vectors)');
+    // AUD-02: Replaying chunk 0 of an already-completed transferId MUST be rejected with TRANSFER_REPLAY
+    workerPosted.length = 0;
+    await workerSb.self.onmessage({
+        data: {
+            type: 'DECRYPT_FILE_CHUNK',
+            transferId: chunks[0].transferId,
+            filename: chunks[0].filename,
+            chunkIndex: chunks[0].chunkIndex,
+            totalChunks: chunks[0].totalChunks,
+            payload: Array.from(Buffer.from(chunks[0].encData, 'base64'))
+        }
+    });
+    assert.strictEqual(workerPosted.filter(m => m.type === 'DECRYPT_FILE_CHUNK_RESULT').length, 0, 'AUD-02: Completed transfer replay must NOT decrypt');
+    assert.strictEqual(workerPosted.find(m => m.type === 'ERROR')?.error, 'TRANSFER_REPLAY', 'AUD-02: Must emit TRANSFER_REPLAY');
+
+    console.log('[PASS] E2E-2: Real sendFileToUser <-> Real omega-worker + AAD tampering + transfer replay rejection');
 }
 
 async function testAdminEcdhNonExtractable() {

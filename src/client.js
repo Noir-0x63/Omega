@@ -279,7 +279,12 @@ function initWorker() {
                 }
             };
 
-            worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null, ecdhPubHex: clientEcdhPubHex, adminEcdhPubHex: adminEcdhPubHex });
+            const secretBuf = ecdhSharedSecret ? ecdhSharedSecret.buffer : null;
+            ecdhSharedSecret = null;
+            worker.postMessage(
+                { type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: secretBuf, ecdhPubHex: clientEcdhPubHex, adminEcdhPubHex: adminEcdhPubHex },
+                secretBuf ? [secretBuf] : []
+            );
         } catch (e) {
             reject(e);
         }
