@@ -225,6 +225,7 @@ document.getElementById('admin-login-form').addEventListener('submit', async (e)
             await new Promise(r => setTimeout(r, 50));
             const pemString = await decryptEncryptedKey(pendingEncFile, passphrase);
             await importKeys(pemString);
+            document.getElementById('passphrase-input').value = '';
             pendingEncFile = null;
             document.getElementById('upload-status').textContent = 'KEY DECRYPTED — CONNECTING...';
         } catch (err) {
