@@ -26,11 +26,6 @@ let outboxQueue = [];
 let activeOutboxItem = null;
 let noiseTimer = null;
 
-let attestationInterval = null;
-let expectedAttestChallenge = null;
-let attestFailCount = 0;
-const ATTEST_MAX_FAILS = 3;
-
 let ecdhKeyPair = null;
 let ecdhSharedSecret = null;
 let pfsReady = false;
@@ -392,7 +387,6 @@ async function connect() {
                     worker.postMessage({ type: 'DECRYPT_FILE_CHUNK', transferId: record.transferId, payload: Array.from(base64ToBuffer(record.encData)), chunkIndex: record.chunkIndex, totalChunks: record.totalChunks, filename: record.filename });
                 }
             } else if (frame.type === 'PURGE_EVENT') {
-                clearInterval(attestationInterval);
                 revokeAllBlobUrls();
                 document.querySelectorAll('.active').forEach(e => e.classList.remove('active'));
                 document.getElementById('purge-screen').classList.add('active');
@@ -401,7 +395,6 @@ async function connect() {
         } catch (err) { console.warn('[CLIENT] [ERR]', err && err.message ? err.message : err); }
     };
     ws.onclose = () => {
-        clearInterval(attestationInterval);
         stopNoise();
         const dropped = (activeOutboxItem ? 1 : 0) + outboxQueue.length;
         activeOutboxItem = null;

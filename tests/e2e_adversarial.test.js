@@ -298,7 +298,38 @@ async function testServerHttpCspAndTransferIdEnforcement() {
         assert.ok(!scriptSrc.includes("'unsafe-inline'"), `CSP script-src must NOT allow unsafe-inline: ${scriptSrc}`);
         assert.strictEqual(headers['x-frame-options'], 'DENY');
         assert.strictEqual(headers['x-content-type-options'], 'nosniff');
-        console.log('[PASS] E2E-4: Live HTTP security headers verified (CSP without script unsafe-inline)');
+        assert.strictEqual(headers['strict-transport-security'], undefined, 'AUD-10: HSTS must not be sent over plain local HTTP');
+
+        // AUD-08: Root admin assets must return 404 without rotating token
+        for (const p of ['/admin-client.js', '/admin-sw.js']) {
+            const code = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${port}${p}`, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+            });
+            assert.strictEqual(code, 404, `AUD-08: ${p} must return 404 without token`);
+        }
+
+        // AUD-03: Foreign Origin header on WebSocket upgrade must be rejected with 403
+        const foreignRejected = await new Promise((resolve) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/`, { headers: { Origin: 'http://evil.example' } });
+            ws.on('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode === 403); });
+            ws.on('open', () => { ws.close(); resolve(false); });
+            ws.on('error', () => {});
+        });
+        assert.strictEqual(foreignRejected, true, 'AUD-03: Foreign Origin upgrade must be rejected with 403');
+
+        // AUD-07: Fail-fast when server_secrets.json is missing
+        const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-empty-'));
+        const failFastExit = await new Promise((resolve) => {
+            const s2 = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+                env: { ...process.env, PORT: String(port + 1), OMEGA_DATA_DIR: emptyDir },
+                stdio: 'ignore'
+            });
+            s2.on('exit', (code) => resolve(code));
+        });
+        fs.rmSync(emptyDir, { recursive: true, force: true });
+        assert.notStrictEqual(failFastExit, 0, 'AUD-07: server.js must exit non-zero when server_secrets.json is missing');
+
+        console.log('[PASS] E2E-4: Live HTTP CSP, root admin-asset 404, Origin 403, and fail-fast verified');
     } finally {
         srv.kill('SIGTERM');
         fs.rmSync(tmpDir, { recursive: true, force: true });

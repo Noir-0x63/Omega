@@ -8,7 +8,12 @@ let masterSignKey = null;
 let users = {};
 let hashToId = {};
 let selectedSessionId = null;
+const MAX_ADMIN_MESSAGES = 500;
 let messages = [];
+function recordMessage(entry) {
+    messages.push(entry);
+    if (messages.length > MAX_ADMIN_MESSAGES) messages.splice(0, messages.length - MAX_ADMIN_MESSAGES);
+}
 let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
 const sessionECDHSecrets = {};
@@ -281,7 +286,7 @@ function connectAdmin() {
                         u.receiveCounter = decodedObj.c;
                         let text = decodedObj.p;
                         try { text = JSON.parse(text).text || text; } catch (e) { console.warn('[ADMIN] [ERR]', e && e.message ? e.message : e); }
-                        messages.push({ from: sessId, text });
+                        recordMessage({ from: sessId, text });
                         if (selectedSessionId === sessId || selectedSessionId === null) renderMessages();
                     } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
                 }
@@ -301,7 +306,7 @@ function connectAdmin() {
                 updateUserList();
                 renderMessages();
             } else if (frame.type === 'SYSTEM_NOTICE') {
-                messages.push({ from: 'SYSTEM', to: 'ALL', text: frame.message || frame.code || 'SYSTEM NOTICE' });
+                recordMessage({ from: 'SYSTEM', to: 'ALL', text: frame.message || frame.code || 'SYSTEM NOTICE' });
                 renderMessages();
             } else if (frame.type === 'PURGE_EVENT') { location.reload(); }
         } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
@@ -360,20 +365,20 @@ document.getElementById('admin-chat-form').addEventListener('submit', async (e) 
     if (!text) return;
     const targetScope = selectedSessionId || 'ALL';
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        messages.push({ from: 'SYSTEM', to: targetScope, text: 'NOT CONNECTED — MESSAGE NOT SENT' });
+        recordMessage({ from: 'SYSTEM', to: targetScope, text: 'NOT CONNECTED — MESSAGE NOT SENT' });
         renderMessages();
         return;
     }
     const utf8Bytes = new TextEncoder().encode(text).byteLength;
     if (utf8Bytes > MAX_PLAIN_MSG_BYTES) {
-        messages.push({ from: 'SYSTEM', to: targetScope, text: `MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})` });
+        recordMessage({ from: 'SYSTEM', to: targetScope, text: `MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})` });
         renderMessages();
         return;
     }
     if (selectedSessionId === null) {
         const targets = Object.entries(users).filter(([, u]) => u && u.keys);
         if (targets.length === 0) {
-            messages.push({ from: 'SYSTEM', to: 'ALL', text: 'NO ACTIVE USERS FOR BROADCAST' });
+            recordMessage({ from: 'SYSTEM', to: 'ALL', text: 'NO ACTIVE USERS FOR BROADCAST' });
             renderMessages();
             return;
         }
@@ -385,12 +390,12 @@ document.getElementById('admin-chat-form').addEventListener('submit', async (e) 
             else lastReason = res.reason;
         }
         if (delivered === 0) {
-            messages.push({ from: 'SYSTEM', to: 'ALL', text: 'BROADCAST FAILED (' + lastReason + ')' });
+            recordMessage({ from: 'SYSTEM', to: 'ALL', text: 'BROADCAST FAILED (' + lastReason + ')' });
             renderMessages();
             return;
         }
         input.value = '';
-        messages.push({ from: 'ADMIN', to: 'ALL', text: `[BROADCAST ${delivered}/${targets.length}] ${text}` });
+        recordMessage({ from: 'ADMIN', to: 'ALL', text: `[BROADCAST ${delivered}/${targets.length}] ${text}` });
         renderMessages();
         return;
     }
@@ -398,12 +403,12 @@ document.getElementById('admin-chat-form').addEventListener('submit', async (e) 
     if (!u || !u.keys) return;
     const res = await sendEncryptedTextToSession(selectedSessionId, u, text);
     if (!res.ok) {
-        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'MESSAGE NOT SENT (' + res.reason + ')' });
+        recordMessage({ from: 'SYSTEM', to: selectedSessionId, text: 'MESSAGE NOT SENT (' + res.reason + ')' });
         renderMessages();
         return;
     }
     input.value = '';
-    messages.push({ from: 'ADMIN', to: selectedSessionId, text });
+    recordMessage({ from: 'ADMIN', to: selectedSessionId, text });
     renderMessages();
 });
 
@@ -465,11 +470,11 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const metaRes = sendStrictFrame({ type: 'FILE_META', transferId, targetSession, filename: safeName, totalChunks, fileSize: totalBytes });
     if (!metaRes.ok) {
-        messages.push({ from: 'SYSTEM', to: targetSession, text: `FILE NOT SENT (${metaRes.reason}): ${safeName}` });
+        recordMessage({ from: 'SYSTEM', to: targetSession, text: `FILE NOT SENT (${metaRes.reason}): ${safeName}` });
         if (selectedSessionId === targetSession) renderMessages();
         return;
     }
-    messages.push({ from: 'ADMIN', to: targetSession, text: `Sending: ${safeName} (${totalChunks} chunks)` });
+    recordMessage({ from: 'ADMIN', to: targetSession, text: `Sending: ${safeName} (${totalChunks} chunks)` });
     if (selectedSessionId === targetSession) renderMessages();
     for (let i = 0; i < totalChunks; i++) {
         while (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount > 65536) {
@@ -481,7 +486,7 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
         const encrypted = await encryptAesGcm(chunk, symmetricKey, aad);
         const chunkRes = sendStrictFrame({ type: 'FILE_CHUNK', transferId, targetSession, filename: safeName, chunkIndex: i, totalChunks, encData: bufferToBase64(encrypted) });
         if (!chunkRes.ok) {
-            messages.push({ from: 'SYSTEM', to: targetSession, text: `TRANSFER ABORTED (${chunkRes.reason}) AT CHUNK ${i + 1}/${totalChunks}: ${safeName}` });
+            recordMessage({ from: 'SYSTEM', to: targetSession, text: `TRANSFER ABORTED (${chunkRes.reason}) AT CHUNK ${i + 1}/${totalChunks}: ${safeName}` });
             if (selectedSessionId === targetSession) renderMessages();
             return;
         }
