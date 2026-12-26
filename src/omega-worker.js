@@ -196,7 +196,7 @@ self.onmessage = async (e) => {
             decBuf.fill(0); // P8/I4: Zeroize buffer after parsing
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
             receiveCounter = decodedObj.c;
-            self.postMessage({ type: 'DECRYPT_MSG_RESULT', payload: decodedObj.p, msgId: d.msgId });
+            self.postMessage({ type: 'DECRYPT_MSG_RESULT', payload: decodedObj.p, msgId: d.msgId, isHistory: Boolean(d.isHistory) });
 
         } else if (d.type === 'DECRYPT_FILE_CHUNK') {
             // P8/C2: FILE_CHUNK counter — reject replay

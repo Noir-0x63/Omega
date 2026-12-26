@@ -138,13 +138,18 @@
             <input type="file" id="file-input" style="display:none;" accept=".enc,.pem">
         </div>
         <p id="upload-status"></p>
-        <input type="password" id="passphrase-input" placeholder="> PASSPHRASE..." style="display:none;" autocomplete="off">
-        <button id="auth-btn" disabled>DECRYPT & AUTHENTICATE</button>
+        <form id="admin-login-form" style="display:flex; flex-direction:column;">
+            <input type="password" id="passphrase-input" placeholder="> PASSPHRASE..." style="display:none;" autocomplete="off">
+            <button type="submit" id="auth-btn" disabled>DECRYPT & AUTHENTICATE</button>
+        </form>
     </div>
 
     <div id="admin-dashboard">
         <div style="display: flex; justify-content: space-between; align-items: center;">
-            <h2>DASHBOARD</h2>
+            <div>
+                <h2 style="margin:0;">DASHBOARD</h2>
+                <div id="admin-status" style="font-size:12px; color:#a1a1aa; text-transform:uppercase;">STATUS: CONNECTING...</div>
+            </div>
             <button id="purge-btn">PURGE SYSTEM</button>
         </div>
         <div id="layout">
@@ -156,13 +161,13 @@
             <div id="main-chat">
                 <div id="chat-title">MESSAGES: BROADCAST</div>
                 <div id="messages"></div>
-                <div style="display:flex;">
-                    <input type="text" id="msg-input" placeholder="> MESSAGE..." style="flex-grow:1;"
+                <form id="admin-chat-form" style="display:flex;">
+                    <input type="text" id="msg-input" placeholder="> MESSAGE..." maxlength="2400" style="flex-grow:1;"
                         autocomplete="off">
                     <input type="file" id="zip-upload" accept=".zip" style="display:none;">
-                    <button id="send-zip-btn">+ ZIP</button>
-                    <button id="send-btn">SEND</button>
-                </div>
+                    <button type="button" id="send-zip-btn">+ ZIP</button>
+                    <button type="submit" id="send-btn">SEND</button>
+                </form>
             </div>
         </div>
     </div>

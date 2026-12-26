@@ -158,15 +158,36 @@ async function encryptAesGcm(buf, key) {
     return r;
 }
 
+const MAX_PLAIN_MSG_BYTES = 2400;
+
 function sendStrictFrame(obj) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        return { ok: false, reason: 'DISCONNECTED', byteLength: 0 };
+    }
     const bytes = new TextEncoder().encode(JSON.stringify(obj));
-    if (bytes.length > 4092) return;
+    if (bytes.length > 4092) {
+        return { ok: false, reason: 'PAYLOAD_TOO_LARGE', byteLength: bytes.length };
+    }
     const frame = new Uint8Array(4096);
     window.crypto.getRandomValues(frame);
     new DataView(frame.buffer).setUint32(0, bytes.length, true);
     frame.set(bytes, 4);
     ws.send(frame);
+    return { ok: true, byteLength: bytes.length };
+}
+
+function setAdminConnectedUi(connected, label) {
+    const statusEl = document.getElementById('admin-status');
+    const sendBtn = document.getElementById('send-btn');
+    const msgInput = document.getElementById('msg-input');
+    const purgeBtn = document.getElementById('purge-btn');
+    if (statusEl) {
+        statusEl.textContent = 'STATUS: ' + label;
+        statusEl.style.color = connected ? '#4ade80' : '#f87171';
+    }
+    if (sendBtn) sendBtn.disabled = !connected;
+    if (msgInput) msgInput.disabled = !connected;
+    if (purgeBtn) purgeBtn.disabled = !connected;
 }
 
 // P6: PoW solver for admin authentication
@@ -194,7 +215,8 @@ async function solvePoW(challenge, difficulty) {
     }
 }
 
-document.getElementById('auth-btn').onclick = async () => {
+document.getElementById('admin-login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     if (pendingEncFile) {
         const passphrase = document.getElementById('passphrase-input').value;
         if (!passphrase) {
@@ -218,19 +240,23 @@ document.getElementById('auth-btn').onclick = async () => {
     document.getElementById('login-screen').classList.remove('active');
     document.getElementById('admin-dashboard').classList.add('active');
     connectAdmin();
-};
+});
 
 function connectAdmin() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(`${proto}//${location.host}`);
     ws.binaryType = 'arraybuffer';
+    setAdminConnectedUi(false, 'CONNECTING...');
     ws.onopen = () => {
-        // P1: Register integrity-pinning Service Worker
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('admin-sw.js').catch(() => {});
-        }
+        setAdminConnectedUi(true, 'CONNECTED');
         sendStrictFrame({ type: 'HANDSHAKE', sessionId: sessionId });
         sendStrictFrame({ type: 'REQ_POW' });
+    };
+    ws.onclose = () => {
+        setAdminConnectedUi(false, 'DISCONNECTED — RELOAD TO RECONNECT');
+    };
+    ws.onerror = () => {
+        setAdminConnectedUi(false, 'CONNECTION ERROR');
     };
     ws.onmessage = async (e) => {
         try {
@@ -390,23 +416,41 @@ function renderMessages() {
     div.scrollTop = div.scrollHeight;
 }
 
-document.getElementById('send-btn').onclick = async () => {
+document.getElementById('admin-chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     const input = document.getElementById('msg-input');
     const text = input.value.trim();
     if (!text || !selectedSessionId) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'NOT CONNECTED — MESSAGE NOT SENT' });
+        renderMessages();
+        return;
+    }
+    const utf8Bytes = new TextEncoder().encode(text).byteLength;
+    if (utf8Bytes > MAX_PLAIN_MSG_BYTES) {
+        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: `MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})` });
+        renderMessages();
+        return;
+    }
     const u = users[selectedSessionId];
     if (!u || !u.symmetricKey) return;
-    input.value = '';
-    messages.push({ from: 'ADMIN', to: selectedSessionId, text });
-    u.sendCounter++;
+    const nextCounter = u.sendCounter + 1;
     const payload = JSON.stringify({ user: 'ADMIN', text });
-    const wrapped = JSON.stringify({ p: payload, c: u.sendCounter, t: Date.now() });
+    const wrapped = JSON.stringify({ p: payload, c: nextCounter, t: Date.now() });
     const plainBuf = new TextEncoder().encode(wrapped);
     const encBuf = await encryptAesGcm(plainBuf, u.symmetricKey);
     crypto.getRandomValues(plainBuf); // PARCHE VULN: Aislamiento de Memoria (sobreescritura de buffer en texto plano)
-    sendStrictFrame({ type: 'SERVER_MSG', targetSession: selectedSessionId, payload: bufferToBase64(encBuf) });
+    const res = sendStrictFrame({ type: 'SERVER_MSG', targetSession: selectedSessionId, payload: bufferToBase64(encBuf) });
+    if (!res.ok) {
+        messages.push({ from: 'SYSTEM', to: selectedSessionId, text: 'MESSAGE NOT SENT (' + res.reason + ')' });
+        renderMessages();
+        return;
+    }
+    u.sendCounter = nextCounter;
+    input.value = '';
+    messages.push({ from: 'ADMIN', to: selectedSessionId, text });
     renderMessages();
-};
+});
 
 document.getElementById('broadcast-btn').onclick = () => {
     selectedSessionId = null;

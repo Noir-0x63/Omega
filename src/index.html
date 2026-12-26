@@ -133,9 +133,11 @@
 
     <div id="login-screen" class="active">
         <h2>TERMINAL ACCESS</h2>
-        <input type="text" id="username" placeholder="USERNAME" autocomplete="off">
-        <input type="text" id="token-input" placeholder="TOKEN (LEAVE BLANK FOR NEW)" autocomplete="off">
-        <button id="connect-btn">CONNECT</button>
+        <form id="login-form" style="display:flex; flex-direction:column; align-items:center;">
+            <input type="text" id="username" placeholder="USERNAME" autocomplete="off">
+            <input type="text" id="token-input" placeholder="TOKEN (LEAVE BLANK FOR NEW)" autocomplete="off">
+            <button type="submit" id="connect-btn">CONNECT</button>
+        </form>
         <p id="connection-status" style="font-size:12px; color:#a1a1aa; margin-top:15px; text-transform:uppercase; text-align:center; min-height: 15px;"></p>
         <div id="token-display" style="display:none;">
             YOUR TOKEN: <span id="token-value"></span><br>
@@ -143,11 +145,12 @@
     </div>
 
     <div id="chat-screen">
+        <div id="chat-status" style="width:100%; max-width:800px; font-size:12px; color:#a1a1aa; margin-bottom:8px; text-transform:uppercase;">STATUS: CONNECTED</div>
         <div id="messages"></div>
-        <div id="input-area">
-            <input type="text" id="msg-input" placeholder="> TYPE MESSAGE..." autocomplete="off">
-            <button id="send-btn">SEND</button>
-        </div>
+        <form id="input-area">
+            <input type="text" id="msg-input" placeholder="> TYPE MESSAGE..." maxlength="2400" autocomplete="off">
+            <button type="submit" id="send-btn">SEND</button>
+        </form>
     </div>
 
     <div id="purge-screen">

@@ -5,8 +5,12 @@ let userToken = '';
 let pendingFiles = {};
 let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
+const MAX_PLAIN_MSG_BYTES = 2400;
 let pendingPoWChallenge = null;
-let pendingPoWMessage = null;
+let pendingInitMessage = null;
+let outboxQueue = [];
+let activeOutboxItem = null;
+let noiseTimer = null;
 
 let attestationInterval = null;
 let expectedAttestChallenge = null;
@@ -33,25 +37,58 @@ async function getAdminVerifyKey() {
     return adminVerifyKey;
 }
 
+function stopNoise() {
+    if (noiseTimer) { clearTimeout(noiseTimer); noiseTimer = null; }
+}
+
 function sendNoise() {
+    stopNoise();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const noise = new Uint8Array(4096);
     crypto.getRandomValues(noise);
     const view = new DataView(noise.buffer);
     view.setUint32(0, 0, true);
     ws.send(noise);
-    setTimeout(sendNoise, Math.floor(Math.random() * 5000) + 1000);
+    noiseTimer = setTimeout(sendNoise, Math.floor(Math.random() * 5000) + 1000);
 }
 
 function sendStrictFrame(payload) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        return { ok: false, reason: 'DISCONNECTED', byteLength: 0 };
+    }
     const bytes = new TextEncoder().encode(payload);
-    if (bytes.length > 4092) return;
+    if (bytes.length > 4092) {
+        return { ok: false, reason: 'PAYLOAD_TOO_LARGE', byteLength: bytes.length };
+    }
     const frame = new Uint8Array(4096);
     window.crypto.getRandomValues(frame);
     new DataView(frame.buffer).setUint32(0, bytes.length, true);
     frame.set(bytes, 4);
     ws.send(frame);
+    return { ok: true, byteLength: bytes.length };
+}
+
+function appendSystemMessage(text) {
+    const list = document.getElementById('messages');
+    if (!list) return;
+    const msg = document.createElement('div');
+    msg.className = 'msg msg-admin';
+    msg.style.color = '#f87171';
+    msg.textContent = '> SYSTEM: ' + text;
+    list.appendChild(msg);
+    list.scrollTop = list.scrollHeight;
+}
+
+function setChatConnectedUi(connected, label) {
+    const chatStatus = document.getElementById('chat-status');
+    const sendBtn = document.getElementById('send-btn');
+    const msgInput = document.getElementById('msg-input');
+    if (chatStatus) {
+        chatStatus.textContent = 'STATUS: ' + label;
+        chatStatus.style.color = connected ? '#4ade80' : '#f87171';
+    }
+    if (sendBtn) sendBtn.disabled = !connected;
+    if (msgInput) msgInput.disabled = !connected;
 }
 
 function appendMessage(text, isUser, isHistory = false) {
@@ -98,11 +135,29 @@ function base64ToBuffer(b64) {
     return buf;
 }
 
-function sendMessageWithPoW(payloadObj, powNonce) {
-    const withPoW = { ...payloadObj, powNonce };
-    sendStrictFrame(JSON.stringify(withPoW));
-    pendingPoWMessage = null;
-    pendingPoWChallenge = null;
+function drainOutbox() {
+    if (activeOutboxItem || pendingInitMessage || outboxQueue.length === 0) return;
+    if (!worker || !ws || ws.readyState !== WebSocket.OPEN) return;
+    activeOutboxItem = outboxQueue.shift();
+    worker.postMessage({
+        type: 'ENCRYPT_MSG',
+        payload: JSON.stringify({ user: username, text: activeOutboxItem.text, timestamp: Date.now() }),
+        msgId: activeOutboxItem.id
+    });
+}
+
+function requestOrSolvePoW() {
+    if (pendingPoWChallenge) {
+        worker.postMessage({ type: 'SOLVE_POW', challenge: pendingPoWChallenge.challenge, difficulty: pendingPoWChallenge.difficulty });
+    } else {
+        const res = sendStrictFrame(JSON.stringify({ type: 'REQ_POW' }));
+        if (!res.ok) {
+            if (activeOutboxItem) {
+                appendSystemMessage('MESSAGE NOT SENT (' + res.reason + ')');
+                activeOutboxItem = null;
+            }
+        }
+    }
 }
 
 async function generateClientECDH() {
@@ -149,35 +204,42 @@ function initWorker() {
             worker.onmessage = async e => {
                 const data = e.data;
                 if (data.type === 'INITIALIZED') {
-                    const initObj = { type: 'INIT', user: username, data: data.payload, attestKey: data.attestKey };
-                    if (pendingPoWChallenge) {
-                        pendingPoWMessage = initObj;
-                        worker.postMessage({ type: 'SOLVE_POW', challenge: pendingPoWChallenge.challenge, difficulty: pendingPoWChallenge.difficulty });
-                    } else {
-                        pendingPoWMessage = initObj;
-                        sendStrictFrame(JSON.stringify({ type: 'REQ_POW' }));
-                    }
+                    pendingInitMessage = { type: 'INIT', user: username, data: data.payload, attestKey: data.attestKey };
+                    requestOrSolvePoW();
                     document.querySelectorAll('.active').forEach(e => e.classList.remove('active'));
                     document.getElementById('chat-screen').classList.add('active');
+                    setChatConnectedUi(true, 'CONNECTED');
                     resolve();
                 } else if (data.type === 'ATTEST_RESPONSE') {
                     sendStrictFrame(JSON.stringify({ type: 'ATTEST_RESPONSE', signature: data.signature, challenge: data.challenge }));
                 } else if (data.type === 'POW_SOLVED') {
-                    if (pendingPoWMessage) sendMessageWithPoW(pendingPoWMessage, data.nonce);
+                    pendingPoWChallenge = null;
+                    if (pendingInitMessage) {
+                        const res = sendStrictFrame(JSON.stringify({ ...pendingInitMessage, powNonce: data.nonce }));
+                        pendingInitMessage = null;
+                        if (!res.ok) appendSystemMessage('INIT FAILED (' + res.reason + ')');
+                        drainOutbox();
+                    } else if (activeOutboxItem && activeOutboxItem.encryptedPayload) {
+                        const obj = { type: 'ASYNC_MSG', user: username, payload: activeOutboxItem.encryptedPayload, powNonce: data.nonce };
+                        const res = sendStrictFrame(JSON.stringify(obj));
+                        if (res.ok) {
+                            appendMessage(activeOutboxItem.text, true, false);
+                        } else {
+                            appendSystemMessage('MESSAGE NOT SENT (' + res.reason + ')');
+                        }
+                        activeOutboxItem = null;
+                        drainOutbox();
+                    }
                 } else if (data.type === 'ENCRYPT_VAULT_RESULT') {
-                    const obj = { type: 'ASYNC_MSG', user: username, payload: data.payload };
-                    if (pendingPoWChallenge) {
-                        pendingPoWMessage = obj;
-                        worker.postMessage({ type: 'SOLVE_POW', challenge: pendingPoWChallenge.challenge, difficulty: pendingPoWChallenge.difficulty });
-                    } else {
-                        pendingPoWMessage = obj;
-                        sendStrictFrame(JSON.stringify({ type: 'REQ_POW' }));
+                    if (activeOutboxItem && activeOutboxItem.id === data.msgId) {
+                        activeOutboxItem.encryptedPayload = data.payload;
+                        requestOrSolvePoW();
                     }
                 } else if (data.type === 'DECRYPT_MSG_RESULT') {
                     try {
                         const dec = JSON.parse(data.payload);
-                        appendMessage(dec.text, dec.user === username, true);
-                    } catch (err) { appendMessage(data.payload, false); }
+                        appendMessage(dec.text, false, Boolean(data.isHistory));
+                    } catch (err) { appendMessage(data.payload, false, Boolean(data.isHistory)); }
                 } else if (data.type === 'DECRYPT_FILE_CHUNK_RESULT') {
                     const { filename, chunkIndex, totalChunks, payload } = data;
                     if (!pendingFiles[filename]) pendingFiles[filename] = { totalChunks, received: {}, receivedCount: 0 };
@@ -214,7 +276,10 @@ async function connect() {
     adminEcdhPubHex = '';
     pendingFiles = {};
     pendingPoWChallenge = null;
-    pendingPoWMessage = null;
+    pendingInitMessage = null;
+    outboxQueue = [];
+    activeOutboxItem = null;
+    stopNoise();
     if (worker) { worker.terminate(); worker = null; }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -282,20 +347,23 @@ async function connect() {
 
             if (frame.type === 'POW_CHALLENGE') {
                 pendingPoWChallenge = { challenge: frame.challenge, difficulty: frame.difficulty };
-                if (pendingPoWMessage) worker.postMessage({ type: 'SOLVE_POW', challenge: frame.challenge, difficulty: frame.difficulty });
+                if (pendingInitMessage || (activeOutboxItem && activeOutboxItem.encryptedPayload)) {
+                    worker.postMessage({ type: 'SOLVE_POW', challenge: frame.challenge, difficulty: frame.difficulty });
+                }
                 return;
             }
 
             if (frame.type === 'HISTORY' || frame.type === 'NEW_MESSAGE') {
                 const record = frame.data ? frame.data.content : frame.content;
                 if (!record) return;
+                const isHistoryFrame = (frame.type === 'HISTORY');
 
                 if (record.type === 'SERVER_MSG') {
                     const encryptedData = record.payload.encData || record.payload;
-                    worker.postMessage({ type: 'DECRYPT_MSG', payload: Array.from(base64ToBuffer(encryptedData)) });
+                    worker.postMessage({ type: 'DECRYPT_MSG', payload: Array.from(base64ToBuffer(encryptedData)), isHistory: isHistoryFrame });
                 } else if (record.user === 'ADMIN' && record.type === 'BROADCAST') {
                     const encryptedData = record.payload.encData || record.payload;
-                    worker.postMessage({ type: 'DECRYPT_MSG', payload: Array.from(base64ToBuffer(encryptedData)) });
+                    worker.postMessage({ type: 'DECRYPT_MSG', payload: Array.from(base64ToBuffer(encryptedData)), isHistory: isHistoryFrame });
                 } else if (record.type === 'FILE_META') {
                     appendMessage(`INCOMING FILE: ${record.filename} (${record.totalChunks} chunks, ${record.fileSize} bytes)`, false);
                 } else if (record.type === 'FILE_CHUNK') {
@@ -309,16 +377,24 @@ async function connect() {
             }
         } catch (err) { }
     };
-    ws.onclose = () => { 
-        clearInterval(attestationInterval); 
+    ws.onclose = () => {
+        clearInterval(attestationInterval);
+        stopNoise();
+        const dropped = (activeOutboxItem ? 1 : 0) + outboxQueue.length;
+        activeOutboxItem = null;
+        outboxQueue = [];
+        pendingInitMessage = null;
         const connBtn = document.getElementById('connect-btn');
         const statusText = document.getElementById('connection-status');
         if (connBtn) connBtn.disabled = false;
         if (statusText) statusText.textContent = 'DISCONNECTED. TRY AGAIN.';
+        setChatConnectedUi(false, 'DISCONNECTED — RELOAD OR RECONNECT');
+        if (dropped > 0) appendSystemMessage(dropped + ' QUEUED MESSAGE(S) NOT SENT (DISCONNECTED)');
     };
 }
 
-document.getElementById('connect-btn').onclick = () => {
+function handleClientLoginSubmit(e) {
+    if (e) e.preventDefault();
     username = document.getElementById('username').value.trim();
     const tokenInput = document.getElementById('token-input').value.trim();
     if (!username) return;
@@ -336,13 +412,26 @@ document.getElementById('connect-btn').onclick = () => {
     if (statusText) statusText.textContent = 'CONNECTING... WAITING FOR OPERATOR E2EE HANDSHAKE...';
 
     connect();
-};
+}
 
-document.getElementById('send-btn').onclick = () => {
+function handleClientSendSubmit(e) {
+    if (e) e.preventDefault();
     const input = document.getElementById('msg-input');
     const text = input.value.trim();
-    if (!text || !worker) return;
+    if (!text) return;
+    if (!worker || !ws || ws.readyState !== WebSocket.OPEN) {
+        appendSystemMessage('NOT CONNECTED — MESSAGE NOT SENT');
+        return;
+    }
+    const utf8Bytes = new TextEncoder().encode(text).byteLength;
+    if (utf8Bytes > MAX_PLAIN_MSG_BYTES) {
+        appendSystemMessage(`MESSAGE TOO LONG (${utf8Bytes} BYTES, MAX ${MAX_PLAIN_MSG_BYTES})`);
+        return;
+    }
     input.value = '';
-    appendMessage(text, true);
-    worker.postMessage({ type: 'ENCRYPT_MSG', payload: JSON.stringify({ user: username, text: text, timestamp: Date.now() }), msgId: Date.now() });
-};
+    outboxQueue.push({ id: Date.now() + '-' + Math.random().toString(16).slice(2), text, encryptedPayload: null });
+    drainOutbox();
+}
+
+document.getElementById('login-form').addEventListener('submit', handleClientLoginSubmit);
+document.getElementById('input-area').addEventListener('submit', handleClientSendSubmit);

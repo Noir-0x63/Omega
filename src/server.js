@@ -322,16 +322,20 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 function sendStrictFrame(ws, payloadObj) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
         const payloadBytes = Buffer.from(JSON.stringify(payloadObj), 'utf8');
-        if (payloadBytes.length > 4092) return;
+        if (payloadBytes.length > 4092) {
+            console.warn('[SERVER] Dropped oversized frame:', payloadBytes.length);
+            return false;
+        }
         const frame = Buffer.alloc(4096);
         crypto.randomFillSync(frame);
         frame.writeUint32LE(payloadBytes.length, 0);
         payloadBytes.copy(frame, 4);
         ws.send(frame);
-    } catch (e) { }
+        return true;
+    } catch (e) { return false; }
 }
 
 wss.on('connection', (ws) => {
