@@ -4,6 +4,7 @@ const fs = require('fs');
 const readline = require('readline');
 const { spawn } = require('child_process');
 const path = require('path');
+const { computeAdminPath } = require('./src/admin-path');
 
 const THEME = {
     GREEN: '\x1b[32m',
@@ -177,18 +178,11 @@ function loadSecrets() {
     return { adminToken: secrets.adminSecret, serverNonce: secrets.serverNonce };
 }
 
-function computeAdminPath(adminToken, serverNonce, dayOffset = 0) {
-    const dayNonce = String(Math.floor(Date.now() / 86400000) + dayOffset);
-    const hourlyNonce = String(Math.floor(Date.now() / 3600000));
-    return crypto.createHmac('sha256', adminToken)
-        .update(dayNonce + ':' + hourlyNonce + ':' + serverNonce)
-        .digest('hex');
-}
-
 function cmdBuild() {
     const { adminToken, serverNonce } = loadSecrets();
-    const todayAdminPath = computeAdminPath(adminToken, serverNonce);
-    const minutesLeft = Math.ceil((3600000 - (Date.now() % 3600000)) / 60000);
+    const nowMs = Date.now();
+    const todayAdminPath = computeAdminPath(adminToken, serverNonce, nowMs);
+    const minutesLeft = Math.ceil((3600000 - (nowMs % 3600000)) / 60000);
 
     const masterPublicPem = fs.readFileSync('master_public.pem', 'utf8').trim();
     const pemContents = masterPublicPem

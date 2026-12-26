@@ -5,6 +5,7 @@ const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
+const { computeAdminPath: computeAdminPathForTs, isValidAdminPath: verifyAdminPathToken } = require('./admin-path');
 
 let adminSocket = null;
 let RELAY_ENABLED = true;
@@ -36,30 +37,12 @@ async function initSecrets(customDir) {
     }
 }
 
-function computeAdminPath(dayOffset = 0) {
-    if (!HMAC_SECRET || !SERVER_NONCE) return null;
-    const dayNonce = String(Math.floor(Date.now() / 86400000) + dayOffset);
-    const hourlyNonce = String(Math.floor(Date.now() / 3600000));
-    return crypto.createHmac('sha256', HMAC_SECRET)
-        .update(dayNonce + ':' + hourlyNonce + ':' + SERVER_NONCE)
-        .digest('hex');
+function computeAdminPath(timestampMs = Date.now()) {
+    return computeAdminPathForTs(HMAC_SECRET, SERVER_NONCE, timestampMs);
 }
 
-function isValidAdminPath(token) {
-    if (!HMAC_SECRET || !token || typeof token !== 'string') return false;
-    const current = computeAdminPath(0);
-    if (!current) return false;
-    const lastHour = crypto.createHmac('sha256', HMAC_SECRET)
-        .update(String(Math.floor(Date.now() / 86400000)) + ':' + String(Math.floor(Date.now() / 3600000) - 1) + ':' + SERVER_NONCE)
-        .digest('hex');
-    try {
-        const tBuf = Buffer.from(token.padEnd(64, '0').slice(0, 64));
-        const cBuf = Buffer.from(current.padEnd(64, '0').slice(0, 64));
-        const lBuf = Buffer.from(lastHour.padEnd(64, '0').slice(0, 64));
-        return crypto.timingSafeEqual(tBuf, cBuf) || crypto.timingSafeEqual(tBuf, lBuf);
-    } catch (e) {
-        return false;
-    }
+function isValidAdminPath(token, nowMs = Date.now()) {
+    return verifyAdminPathToken(token, HMAC_SECRET, SERVER_NONCE, nowMs);
 }
 
 const POW_BASE_DIFFICULTY = 16;
