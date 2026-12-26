@@ -6,14 +6,11 @@ const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
 
-let messageVault = [];
 let adminSocket = null;
-const activeSessionIds = new Set();
 let RELAY_ENABLED = true;
 
 let dataDir = process.env.OMEGA_DATA_DIR || path.join(__dirname, '..');
-let VAULT_FILE = path.join(dataDir, 'vault.json');
-const MAX_VAULT_SIZE = 5000;
+const PURGE_INTERVAL_MS = Number(process.env.OMEGA_PURGE_INTERVAL_MS) || 86400000;
 const CHALLENGE_TTL = 30000;
 const MSG_RATE_LIMIT = 50;
 const ADMIN_RATE_LIMIT = 600;
@@ -29,7 +26,6 @@ let SERVER_NONCE = null;
 async function initSecrets(customDir) {
     if (customDir) {
         dataDir = customDir;
-        VAULT_FILE = path.join(dataDir, 'vault.json');
     }
     try {
         const secrets = JSON.parse(fsSync.readFileSync(path.join(dataDir, 'server_secrets.enc'), 'utf8'));
@@ -38,7 +34,6 @@ async function initSecrets(customDir) {
     } catch (e) {
         console.error('[SERVER] CRITICAL: server_secrets.enc not found.');
     }
-    await loadVault();
 }
 
 function computeAdminPath(dayOffset = 0) {
@@ -175,48 +170,18 @@ function isSessionExpired(sessionId) {
     return (Date.now() - session.createdAt) > SESSION_MAX_AGE;
 }
 
-async function loadVault() {
-    try {
-        const data = await fs.readFile(VAULT_FILE, 'utf8');
-        messageVault = JSON.parse(data).slice(-MAX_VAULT_SIZE);
-    } catch (e) { messageVault = []; }
-}
-// Removed auto-loadVault call, now handled in initSecrets
-
-let vaultTimer = null, vaultDirty = false;
-function saveVault() {
-    vaultDirty = true;
-    if (vaultTimer) return;
-    vaultTimer = setTimeout(async () => {
-        vaultTimer = null;
-        const snap = messageVault.slice();
-        try { await fs.writeFile(VAULT_FILE, JSON.stringify(snap)); } catch {}
-        vaultDirty = false;
-    }, 1000);
-}
-
-process.on('SIGTERM', flushAndExit); process.on('SIGINT', flushAndExit);
-async function flushAndExit() {
-    if (vaultDirty) { clearTimeout(vaultTimer);
-        await fs.writeFile(VAULT_FILE, JSON.stringify(messageVault)); }
-    process.exit();
-}
-
-setInterval(async () => {
-    messageVault = [];
-    await saveVault();
-    console.log('[SYSTEM] 24-hour automatic vault purge complete.');
-    if (adminSocket && adminSocket.readyState === 1) {
-        try {
-            const bytes = Buffer.from(JSON.stringify({ type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: { type: 'BROADCAST', user: 'SYSTEM', payload: 'VAULT_PURGE_SUCCESSFUL' } } }), 'utf8');
-            const frame = Buffer.alloc(4096);
-            crypto.randomFillSync(frame);
-            frame.writeUint32LE(bytes.length, 0);
-            bytes.copy(frame, 4);
-            adminSocket.send(frame);
-        } catch (e) { }
+// ARQ-03: Relay 100% ephemeral in memory — zero disk persistence, no HISTORY replay
+setInterval(() => {
+    console.log('[SYSTEM] Periodic ephemeral memory sweep complete.');
+    if (adminSocket && adminSocket.readyState === WebSocket.OPEN) {
+        sendStrictFrame(adminSocket, {
+            type: 'SYSTEM_NOTICE',
+            code: 'EPHEMERAL_PURGE_COMPLETE',
+            message: '24-hour ephemeral memory sweep complete.',
+            ts: Date.now()
+        });
     }
-}, 86400000);
+}, PURGE_INTERVAL_MS);
 
 setInterval(() => {
     const now = Date.now();
@@ -503,7 +468,6 @@ wss.on('connection', (ws) => {
                         transitionSocketState(ws, SOCKET_STATE.ADMIN_ACTIVE);
                         adminSocket = ws;
                         challenges.delete(ws);
-                        for (let msg of messageVault) sendStrictFrame(ws, { type: 'HISTORY', data: msg });
                         // ARQ-02: Al reconectar admin, retransmitir únicamente las claves ECDH
                         // de clientes activos para iniciar una nueva época bilateral; cada cliente
                         // enviará un INIT fresco vinculado a la nueva clave ECDH del admin.
@@ -559,9 +523,6 @@ wss.on('connection', (ws) => {
                 ws.initData = { ...data, user: sanitizedUser, sessionId: ws.sessionId };
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
                 sessionSockets.get(ws.sessionId).add(ws);
-                const sessHash = hashField(ws.sessionId);
-                const history = messageVault.filter(m => m && m.content && (m.content.s === sessHash || m.content.ts === sessHash));
-                history.forEach(m => sendStrictFrame(ws, { type: 'HISTORY', data: m }));
                 if (adminSocket) {
                     const adminInit = { ...ws.initData, sessionHash: hashField(ws.sessionId) };
                     sendStrictFrame(adminSocket, { type: 'NEW_MESSAGE', data: { timestamp: Date.now(), content: adminInit } });
@@ -615,8 +576,6 @@ wss.on('connection', (ws) => {
 
             if (data.type === 'PURGE') {
                 if (ws !== adminSocket) return;  // admin-only
-                messageVault = [];
-                saveVault();
                 // Broadcast purge event to all clients
                 for (let client of wss.clients) {
                     if (client.readyState === WebSocket.OPEN) {
@@ -645,8 +604,8 @@ wss.on('connection', (ws) => {
                     if (!validateSessionId(data.targetSession)) return;
                 }
 
-                const needsVaultWrite = data.type !== 'FILE_CHUNK' && data.type !== 'FILE_META';
-                if (needsVaultWrite && !isFromAdmin) {
+                const requiresPoW = data.type !== 'FILE_CHUNK' && data.type !== 'FILE_META';
+                if (requiresPoW && !isFromAdmin) {
                     if (!data.powNonce || !verifyPoW(ws, data.powNonce)) {
                         const { challenge, difficulty } = generatePoWChallenge(ws);
                         return sendStrictFrame(ws, { type: 'POW_CHALLENGE', challenge, difficulty });
@@ -658,32 +617,20 @@ wss.on('connection', (ws) => {
                 safeContent.s = isFromAdmin ? 'ADMIN' : hashField(ws.sessionId);
                 if (safeContent.targetSession && safeContent.targetSession !== 'ALL') safeContent.ts = hashField(safeContent.targetSession);
 
-                // P5: Strip metadata — only ciphertext + random id + type + timestamp
-                const record = {
-                    id: crypto.randomBytes(16).toString('hex'),
-                    type: safeContent.type,
-                    payload: safeContent.payload ?? null,
-                    ts: Date.now()
-                };
-                const vaultRecord = { timestamp: Date.now(), content: safeContent };
-                if (needsVaultWrite) {
-                    messageVault.push(record);
-                    if (messageVault.length > MAX_VAULT_SIZE) messageVault.shift();
-                    saveVault();
-                }
+                const relayRecord = { timestamp: Date.now(), content: safeContent };
 
                 if (adminSocket && !isFromAdmin) {
-                    const adminRecord = { ...vaultRecord, content: { ...vaultRecord.content, s: ws.sessionId } };
+                    const adminRecord = { ...relayRecord, content: { ...relayRecord.content, s: ws.sessionId } };
                     sendStrictFrame(adminSocket, { type: 'NEW_MESSAGE', data: adminRecord });
                 }
 
                 if (data.targetSession === 'ALL' || data.type === 'BROADCAST') {
                     for (let [, sockets] of sessionSockets) {
-                        for (let s of sockets) if (s !== ws && s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: vaultRecord });
+                        for (let s of sockets) if (s !== ws && s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: relayRecord });
                     }
                 } else if (data.targetSession && data.targetSession !== 'ADMIN') {
                     const sockets = sessionSockets.get(data.targetSession);
-                    if (sockets) for (let s of sockets) if (s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: vaultRecord });
+                    if (sockets) for (let s of sockets) if (s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: relayRecord });
                 }
             }
         } catch (e) { }

@@ -308,7 +308,7 @@ function connectAdmin() {
                 } catch (err) { }
             }
 
-            if (frame.type === 'HISTORY' || frame.type === 'NEW_MESSAGE') {
+            if (frame.type === 'NEW_MESSAGE') {
                 const msg = frame.data ? frame.data.content : frame.content;
                 if (!msg) return;
 
@@ -388,6 +388,9 @@ function connectAdmin() {
                     document.getElementById('chat-title').textContent = 'MESSAGES: BROADCAST';
                 }
                 updateUserList();
+                renderMessages();
+            } else if (frame.type === 'SYSTEM_NOTICE') {
+                messages.push({ from: 'SYSTEM', to: 'ALL', text: frame.message || frame.code || 'SYSTEM NOTICE' });
                 renderMessages();
             } else if (frame.type === 'PURGE_EVENT') { location.reload(); }
         } catch (err) { }

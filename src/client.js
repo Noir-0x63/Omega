@@ -375,10 +375,10 @@ async function connect() {
                 return;
             }
 
-            if (frame.type === 'HISTORY' || frame.type === 'NEW_MESSAGE') {
+            if (frame.type === 'NEW_MESSAGE') {
                 const record = frame.data ? frame.data.content : frame.content;
                 if (!record) return;
-                const isHistoryFrame = (frame.type === 'HISTORY');
+                const isHistoryFrame = false;
 
                 if (record.type === 'SERVER_MSG') {
                     const encryptedData = record.payload.encData || record.payload;
