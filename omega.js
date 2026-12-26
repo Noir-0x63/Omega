@@ -30,8 +30,6 @@ function hasIdentity() {
         && fs.existsSync(dataPath('server_secrets.enc'));
 }
 
-// ---------------------------------------------------------------- keygen
-
 let pipedLines = [];
 let pipedIndex = 0;
 let pipedReady = false;
@@ -70,7 +68,7 @@ function askPassphrase(prompt) {
             rl.question(prompt, (answer) => { rl.close(); resolve(answer); });
         });
     }
-    // Piped/non-TTY input: serve lines from the pre-collected buffer.
+
     process.stdout.write(prompt);
     return nextPipedLine();
 }
@@ -145,8 +143,6 @@ async function cmdKeygen() {
     log('WARNING: Memorize your passphrase. There is no recovery without it.');
 }
 
-// ------------------------------------------------------------------ build
-
 function minifyJS(code) {
     let result = '';
     let i = 0;
@@ -216,7 +212,6 @@ function cmdBuild() {
     const adminClientHash = crypto.createHash('sha512').update(adminClientMinified).digest('hex');
     const adminClientSri = crypto.createHash('sha512').update(adminClientMinified).digest('base64');
 
-    // P1: Inject base64 SRI hash before computing pinned admin.html digest
     const adminHtmlRaw = fs.readFileSync(rootPath('src', 'admin.html'), 'utf8');
     const adminHtmlBuilt = adminHtmlRaw.replace('__HASH_ADMIN_CLIENT__', adminClientSri);
     const adminHtmlHash = crypto.createHash('sha512').update(adminHtmlBuilt).digest('hex');
@@ -262,8 +257,6 @@ function cmdBuild() {
     console.log('');
 }
 
-// ------------------------------------------------------------------ start
-
 function clearLine() {
     process.stdout.write('\r\x1b[K');
 }
@@ -289,7 +282,7 @@ function rotateOnionIdentity() {
                     fs.writeFileSync(filePath, crypto.randomBytes(fs.statSync(filePath).size));
                 }
                 fs.unlinkSync(filePath);
-            } catch (e) { /* ignore */ }
+            } catch (e) {  }
         }
     } else {
         fs.mkdirSync(torOnionDir, { recursive: true });
@@ -364,14 +357,12 @@ async function cmdStart() {
 
     const shutdown = () => {
         console.log(`\n${THEME.GRAY}> Shutting down...${THEME.RESET}`);
-        if (tor) { try { tor.kill(); } catch (e) { /* ignore */ } }
+        if (tor) { try { tor.kill(); } catch (e) {  } }
         process.exit();
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
 }
-
-// ------------------------------------------------------------------ main
 
 const cmd = process.argv[2];
 if (cmd === 'keygen') {

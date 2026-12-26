@@ -85,15 +85,11 @@ function verifyPoW(ws, nonce) {
     return false;
 }
 
-// PFS-FIX: sessionECDH y generateECDHKeyPair eliminados.
-// El servidor ya no participa en el ECDH. Solo retransmite claves
-// públicas entre cliente y admin para E2EE real.
-
 const sessionSockets = new Map();
 const challenges = new Map();
 const activeSessions = new Map();
 const wss = new WebSocket.Server({ noServer: true });
-const sessionEcdhFp = new Map();          // sessionId -> sha256(pub) of FIRST registration
+const sessionEcdhFp = new Map();
 const ECDH_WINDOW_MS = Number(process.env.OMEGA_ECDH_WINDOW_MS) || 5000;
 
 const SOCKET_STATE = Object.freeze({
@@ -153,7 +149,6 @@ function isSessionExpired(sessionId) {
     return (Date.now() - session.createdAt) > SESSION_MAX_AGE;
 }
 
-// ARQ-03: Relay 100% ephemeral in memory — zero disk persistence, no HISTORY replay
 setInterval(() => {
     console.log('[SYSTEM] Periodic ephemeral memory sweep complete.');
     if (adminSocket && adminSocket.readyState === WebSocket.OPEN) {
@@ -230,7 +225,6 @@ app.use((req, res, next) => {
 
 app.get('/', (req, res) => res.sendFile('index.html', { root: path.join(__dirname, '../public') }));
 
-// P1: Serve admin assets from admin/ directory (not public/)
 app.get('/admin-client.js', (req, res) => {
     res.sendFile('admin-client.js', { root: path.join(__dirname, '../admin') });
 });
@@ -251,9 +245,6 @@ app.use((err, req, res, next) => {
 
 server.on('upgrade', (request, socket, head) => {
     const now = Date.now();
-
-    // IP-based Rate Limiting removed (Tor compatibility).
-    // DoS protection is handled via Adaptive PoW in the WS message handler.
 
     if (wss.clients.size >= MAX_TOTAL_CONN) {
         socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
@@ -326,9 +317,6 @@ wss.on('connection', (ws) => {
                 return ws.close(1008);
             }
 
-            // PFS-FIX: HANDSHAKE — El servidor ya no genera pares ECDH.
-            // Solo registra la sesión y envía un ACK. El cliente iniciará
-            // el intercambio ECDH directamente con el Admin (E2EE).
             if (data.type === 'HANDSHAKE') {
                 if (ws.sessionId) return;
                 if (!validateSessionId(data.sessionId)) return ws.close(1008);
@@ -343,12 +331,11 @@ wss.on('connection', (ws) => {
                     createdAt: sessionInfo ? sessionInfo.createdAt : now
                 });
 
-                // Registrar socket temprano para que el relay ECDH lo encuentre.
                 if (!sessionSockets.has(ws.sessionId)) sessionSockets.set(ws.sessionId, new Set());
                 sessionSockets.get(ws.sessionId).add(ws);
 
                 sendStrictFrame(ws, { type: 'HANDSHAKE_ACK' });
-                // P4: ECDH window — only applies while socket remains in WAIT_ROLE without ECDH
+
                 setPhaseTimer(ws, 'ecdhWindow', () => {
                     if (ws.state === SOCKET_STATE.WAIT_ROLE && !sessionEcdhFp.has(ws.sessionId)) {
                         ws.close(1008, 'NO_ECDH');
@@ -357,15 +344,12 @@ wss.on('connection', (ws) => {
                 return;
             }
 
-            // PFS-FIX: ECDH_EXCHANGE — Relay Zero-Knowledge.
-            // El servidor retransmite claves públicas ECDH entre cliente y admin
-            // sin generarlas, leerlas ni almacenarlas. Nunca toca material criptográfico.
             if (data.type === 'ECDH_EXCHANGE') {
                 if (!data.publicKey || typeof data.publicKey !== 'string') return ws.close(1008);
                 if (data.publicKey.length > 256) return ws.close(1008);
 
                 if (ws === adminSocket) {
-                    // Admin → Cliente: enrutar al socket de la sesión objetivo.
+
                     if (!data.targetSession || !validateSessionId(data.targetSession)) return;
                     const sockets = sessionSockets.get(data.targetSession);
                     if (sockets) {
@@ -376,8 +360,7 @@ wss.on('connection', (ws) => {
                         }
                     }
                 } else {
-                    // Cliente → Admin: almacenar en el socket y retransmitir si admin está conectado.
-                    // P4: Fingerprint binding — immutable per session
+
                     const fp = crypto.createHash('sha256').update(data.publicKey).digest('hex');
                     const prior = sessionEcdhFp.get(ws.sessionId);
                     if (prior && prior !== fp) return ws.close(1008, 'SESSION_KEY_MISMATCH');
@@ -401,7 +384,7 @@ wss.on('connection', (ws) => {
             }
 
             if (data.type === 'REQ_CHALLENGE') {
-                // P6: PoW required before issuing admin challenge
+
                 if (!data.powNonce || !verifyPoW(ws, data.powNonce)) {
                     const { challenge, difficulty } = generatePoWChallenge(ws);
                     return sendStrictFrame(ws, { type: 'POW_CHALLENGE', challenge, difficulty });
@@ -424,11 +407,7 @@ wss.on('connection', (ws) => {
                 const pubKey = await getMasterPublicKey();
                 if (!pubKey) return ws.close(1008);
                 try {
-                    // PATCH VULN-03: Domain Separation — Prevents Blind Signing Oracle.
-                    // The server reconstructs the same prefixed domain string that the
-                    // legitimate admin client signs. Any raw (un-prefixed) signature
-                    // will ALWAYS fail this verification — even a cryptographically
-                    // valid one — providing symmetric defense-in-depth against oracle abuse.
+
                     const separatedNonce = 'OMEGA_ADMIN_AUTH:' + stored.nonce;
                     const isValid = crypto.verify('sha256', Buffer.from(separatedNonce), {
                         key: pubKey,
@@ -440,7 +419,7 @@ wss.on('connection', (ws) => {
                             transitionSocketState(adminSocket, SOCKET_STATE.CLOSED);
                             if (adminSocket.readyState === WebSocket.OPEN) adminSocket.close(1000);
                         }
-                        // Remove admin's own socket from client sessionSockets so it is never replayed as a client
+
                         if (ws.sessionId) {
                             const ownSet = sessionSockets.get(ws.sessionId);
                             if (ownSet) {
@@ -451,9 +430,7 @@ wss.on('connection', (ws) => {
                         transitionSocketState(ws, SOCKET_STATE.ADMIN_ACTIVE);
                         adminSocket = ws;
                         challenges.delete(ws);
-                        // ARQ-02: Al reconectar admin, retransmitir únicamente las claves ECDH
-                        // de clientes activos para iniciar una nueva época bilateral; cada cliente
-                        // enviará un INIT fresco vinculado a la nueva clave ECDH del admin.
+
                         for (let [sid, sockets] of sessionSockets) {
                             for (let s of sockets) {
                                 if (s.ecdhPublicKey && s.readyState === WebSocket.OPEN) {
@@ -481,10 +458,10 @@ wss.on('connection', (ws) => {
                 if (!data.user || typeof data.user !== 'string') return ws.close(1008);
                 const sanitizedUser = sanitizeString(data.user, 64);
                 if (!sanitizedUser) return ws.close(1008);
-                // P4: INIT requires ECDH completed
+
                 if (!sessionEcdhFp.has(ws.sessionId)) return ws.close(1008, 'INIT_WITHOUT_ECDH');
                 ws.username = sanitizedUser;
-                // P9: Attestation required — fail-closed (validate length & SPKI EC key before onboarding)
+
                 if (!data.attestKey || typeof data.attestKey !== 'string' || data.attestKey.length > 512) {
                     return ws.close(1008, 'ATTEST_REQUIRED');
                 }
@@ -534,8 +511,7 @@ wss.on('connection', (ws) => {
                 if (!ws.attestPublicKey || !ws.attestChallenge) return;
                 if (!data.signature || typeof data.signature !== 'string') return ws.close(1008);
                 try {
-                    // PARCHE HALLAZGO-D: Verificar firma ECDSA con llave PÚBLICA.
-                    // El servidor NUNCA posee la llave privada de atestación.
+
                     const isValid = crypto.verify(
                         'sha256',
                         Buffer.from(ws.attestChallenge),
@@ -558,8 +534,8 @@ wss.on('connection', (ws) => {
             }
 
             if (data.type === 'PURGE') {
-                if (ws !== adminSocket) return;  // admin-only
-                // Broadcast purge event to all clients
+                if (ws !== adminSocket) return;
+
                 for (let client of wss.clients) {
                     if (client.readyState === WebSocket.OPEN) {
                         sendStrictFrame(client, { type: 'PURGE_EVENT' });
@@ -569,12 +545,12 @@ wss.on('connection', (ws) => {
             }
 
             if (data.type === 'ASYNC_MSG' || data.type === 'SERVER_MSG' || data.type === 'FILE_META' || data.type === 'FILE_CHUNK' || data.type === 'BROADCAST') {
-                // P7: Only admin can send files
+
                 if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && ws !== adminSocket) return;
                 if ((data.type === 'FILE_META' || data.type === 'FILE_CHUNK') && data.transferId !== undefined) {
                     if (typeof data.transferId !== 'string' || !/^[a-f0-9]{32}$/.test(data.transferId)) return;
                 }
-                // L3: Non-admin without INIT cannot send messages
+
                 if (ws !== adminSocket && !ws.initData) return;
                 const isFromAdmin = (ws === adminSocket);
 
@@ -670,7 +646,7 @@ module.exports = {
             server.listen(PORT, BIND);
         });
     },
-    setRelayStatus: (status) => { 
+    setRelayStatus: (status) => {
         RELAY_ENABLED = status;
         if (!status) {
             wss.clients.forEach(ws => {

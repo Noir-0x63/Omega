@@ -7,13 +7,9 @@ let selectedSessionId = null;
 let messages = [];
 let sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
-// PFS-FIX: Almacén de secretos ECDH efímeros por sesión.
-// El Admin ahora computa los secretos compartidos localmente en su navegador
-// mediante un intercambio ECDH E2EE con cada cliente. El servidor solo retransmite
-// las claves públicas sin acceso al material criptográfico.
 const sessionECDHSecrets = {};
-const sessionEcdhPubHex = {};   // sessionId -> client ECDH public key hex
-const sessionAdminEcdhFp = {};  // sessionId -> sha256(admin ECDH pubKeyHex) base64 for active epoch
+const sessionEcdhPubHex = {};
+const sessionAdminEcdhFp = {};
 
 function bufferToBase64(buf) {
     let binary = '';
@@ -31,7 +27,7 @@ async function importKeys(pem) {
     const binary = base64ToBuffer(clean);
     masterPrivateKey = await crypto.subtle.importKey('pkcs8', binary.buffer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
     masterSignKey = await crypto.subtle.importKey('pkcs8', binary.buffer, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
-    crypto.getRandomValues(binary); // PARCHE AUDITORIA: Destruir llave privada en binario tras importación
+    crypto.getRandomValues(binary);
 }
 
 function hexToBuffer(hex) {
@@ -63,10 +59,6 @@ async function decryptEncryptedKey(envelopeJson, passphrase) {
     return new TextDecoder().decode(decrypted);
 }
 
-// PFS-FIX: Generación y cómputo ECDH local para E2EE con cada cliente.
-// Estas funciones son el espejo exacto de generateClientECDH() y
-// computeECDHSharedSecret() en client.js, garantizando compatibilidad
-// criptográfica bilateral sobre la curva P-256 (NIST/FIPS).
 async function generateAdminECDH() {
     const keyPair = await crypto.subtle.generateKey(
         { name: 'ECDH', namedCurve: 'P-256' },
@@ -113,13 +105,10 @@ document.getElementById('file-input').onchange = async (e) => {
 
 document.getElementById('pem-upload').onclick = () => document.getElementById('file-input').click();
 
-// PARCHE VULN-1: KDF de dos etapas PBKDF2 → HKDF (idéntico al Worker del cliente).
-// Combina la resistencia a fuerza bruta de PBKDF2 con el secreto ECDH efímero via HKDF.
 async function deriveKey(token, salt, ecdhSecret) {
     const enc = new TextEncoder();
     const saltBuf = enc.encode(salt);
 
-    // Etapa 1: PBKDF2 — deriva bits intermedios
     const pbkdfBase = await crypto.subtle.importKey('raw', enc.encode(token), 'PBKDF2', false, ['deriveBits']);
     const pbkdfBits = await crypto.subtle.deriveBits(
         { name: 'PBKDF2', salt: saltBuf, iterations: 600000, hash: 'SHA-256' },
@@ -127,7 +116,6 @@ async function deriveKey(token, salt, ecdhSecret) {
         256
     );
 
-    // Etapa 2: HKDF — ata el secreto ECDH efímero para PFS real
     const hkdfSalt = (ecdhSecret && ecdhSecret.length > 0) ? new Uint8Array(ecdhSecret) : new Uint8Array(32);
     const hkdfBase = await crypto.subtle.importKey('raw', pbkdfBits, 'HKDF', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
@@ -198,7 +186,6 @@ function updateFileUploadButtonState() {
     zipBtn.disabled = !(isConnected && selectedSessionId && users[selectedSessionId] && users[selectedSessionId].symmetricKey);
 }
 
-// P6: PoW solver for admin authentication
 async function solvePoW(challenge, difficulty) {
     let nonce = 0;
     const enc = new TextEncoder();
@@ -274,8 +261,7 @@ function connectAdmin() {
             const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, len)));
 
             if (frame.type === 'AUTH_CHALLENGE') {
-                // PATCH VULN-03: Domain Separation — Prevents Blind Signing Oracle.
-                // P8/L4: Validate nonce format
+
                 if (typeof frame.nonce !== 'string' || !/^[a-f0-9]{64}$/.test(frame.nonce)) return;
                 const separatedNonce = 'OMEGA_ADMIN_AUTH:' + frame.nonce;
                 const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, masterSignKey, new TextEncoder().encode(separatedNonce));
@@ -288,10 +274,6 @@ function connectAdmin() {
                 return;
             }
 
-            // PFS-FIX: ECDH_EXCHANGE — Recibe la clave pública de un cliente (retransmitida
-            // por el servidor). El Admin genera un par ECDH efímero para esta sesión,
-            // computa el secreto compartido localmente y devuelve su clave pública.
-            // El servidor NUNCA ve ni toca el secreto compartido.
             if (frame.type === 'ECDH_EXCHANGE' && frame.sessionId && frame.publicKey) {
                 try {
                     sessionEcdhPubHex[frame.sessionId] = frame.publicKey;
@@ -300,7 +282,7 @@ function connectAdmin() {
                     sessionECDHSecrets[frame.sessionId] = sharedSecret;
                     const adminFpBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(publicKeyHex));
                     sessionAdminEcdhFp[frame.sessionId] = bufferToBase64(adminFpBuf);
-                    // P3: Sign ECDH public key with RSA-PSS for authenticated exchange
+
                     const sig = await crypto.subtle.sign(
                         { name: 'RSA-PSS', saltLength: 32 }, masterSignKey,
                         new TextEncoder().encode('OMEGA_ECDH:' + frame.sessionId + ':' + publicKeyHex));
@@ -321,34 +303,29 @@ function connectAdmin() {
                         if (existing && initData.ts <= existing.lastInitTs) return;
                         if (Math.abs(Date.now() - initData.ts) > 600000) return;
 
-                        // PFS-FIX: Usar el secreto ECDH computado localmente (E2EE)
-                        // en lugar de extraerlo del payload RSA. Si no existe un
-                        // secreto ECDH local para esta sesión, rechazar el INIT.
                         const ecdhSecret = sessionECDHSecrets[sessId];
                         if (!ecdhSecret || !Array.isArray(ecdhSecret) || ecdhSecret.length < 32) {
-                            return; // No hay ECDH E2EE completado para esta sesión.
+                            return;
                         }
 
-                        // P3.3 + ARQ-02: Verify bilateral ECDH fingerprints (client key + active admin epoch)
                         const expectedClientFp = sessionEcdhPubHex[sessId]
                             ? bufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId])))
                             : '';
-                        if (expectedClientFp && initData.ecdhFingerprint !== expectedClientFp) return; // client substitution -> reject
+                        if (expectedClientFp && initData.ecdhFingerprint !== expectedClientFp) return;
 
                         const expectedAdminFp = sessionAdminEcdhFp[sessId] || '';
-                        if (expectedAdminFp && initData.adminEcdhFingerprint !== expectedAdminFp) return; // stale epoch -> reject
+                        if (expectedAdminFp && initData.adminEcdhFingerprint !== expectedAdminFp) return;
 
                         const clientFp = initData.ecdhFingerprint || '';
                         const adminFp = initData.adminEcdhFingerprint || '';
                         const bindingKey = sessId + ':' + clientFp + ':' + adminFp;
-                        if (users[sessId] && users[sessId].clientEcdhFp && users[sessId].clientEcdhFp !== clientFp) return; // client re-key rejected
-                        if (users[sessId] && users[sessId].bindingKey === bindingKey) return; // already registered for this bilateral epoch
+                        if (users[sessId] && users[sessId].clientEcdhFp && users[sessId].clientEcdhFp !== clientFp) return;
+                        if (users[sessId] && users[sessId].bindingKey === bindingKey) return;
                         users[sessId] = {
                             bindingKey,
                             clientEcdhFp: clientFp,
                             username: initData.username,
-                            // PFS-FIX: deriveKey ahora usa el secreto ECDH E2EE local,
-                            // NO el que viajaba dentro del RSA. PFS real.
+
                             symmetricKey: await deriveKey(initData.token, initData.sessionId || sessId, ecdhSecret),
                             receiveCounter: 0,
                             sendCounter: 0,
@@ -365,7 +342,7 @@ function connectAdmin() {
                         if (!u || !u.symmetricKey) return;
                         const decBuf = await decryptAesGcm(base64ToBuffer(msg.payload), u.symmetricKey);
                         const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
-                        crypto.getRandomValues(decBuf); // PARCHE VULN: Aislamiento de Memoria (destruir datos tras parseo, más robusto que fill(0))
+                        crypto.getRandomValues(decBuf);
                         if (decodedObj.c <= u.receiveCounter) return;
                         u.receiveCounter = decodedObj.c;
                         let text = decodedObj.p;
@@ -435,7 +412,7 @@ async function sendEncryptedTextToSession(sid, u, text) {
     const wrapped = JSON.stringify({ p: payload, c: nextCounter, t: Date.now() });
     const plainBuf = new TextEncoder().encode(wrapped);
     const encBuf = await encryptAesGcm(plainBuf, u.symmetricKey);
-    crypto.getRandomValues(plainBuf); // PARCHE VULN: Aislamiento de Memoria (sobreescritura de buffer en texto plano)
+    crypto.getRandomValues(plainBuf);
     const res = sendStrictFrame({ type: 'SERVER_MSG', targetSession: sid, payload: bufferToBase64(encBuf) });
     if (res.ok) u.sendCounter = nextCounter;
     return res;
@@ -576,7 +553,6 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
     }
 }
 
-// P1: Wire UI & integrity-pinning Service Worker from external CSP-compliant script
 (function initAdminIntegrityAndUi() {
     const zipBtn = document.getElementById('send-zip-btn');
     const zipInput = document.getElementById('zip-upload');

@@ -108,7 +108,6 @@ async function authAdmin(port, privateKeyPem) {
     return ws;
 }
 
-// Mirrors src/admin-client.js bilateral epoch INIT verification
 async function processAdminInit(adminState, msg, privateKeyPem) {
     const decrypted = crypto.privateDecrypt({
         key: privateKeyPem, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256'
@@ -139,9 +138,9 @@ async function processAdminInit(adminState, msg, privateKeyPem) {
 }
 
 async function run() {
-    // Static check: verify connect() in src/client.js regenerates sessionId
+
     const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'client.js'), 'utf8');
-    assert.ok(clientSrc.includes('async function connect() {\n    // ARQ-02: Fresh ephemeral sessionId'), 'client.js must regenerate sessionId in connect()');
+    assert.ok(clientSrc.includes('async function connect() {\n\n    sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16))'), 'client.js must regenerate sessionId in connect()');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-arq02-'));
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
@@ -172,7 +171,6 @@ async function run() {
         const adminState = { users: {}, sessionECDHSecrets: {}, sessionEcdhPubHex: {}, sessionAdminEcdhFp: {} };
         const admin1 = await authAdmin(PORT, privateKey);
 
-        // Client Epoch 1
         const clientSid = crypto.randomBytes(16).toString('hex');
         const userToken = crypto.randomBytes(16).toString('hex');
         const client = await connectWs(PORT);
@@ -184,7 +182,6 @@ async function run() {
         const clientPubHex = clientEcdh.getPublicKey('hex');
         client.sendObj({ type: 'ECDH_EXCHANGE', publicKey: clientPubHex });
 
-        // Admin receives ECDH_EXCHANGE, replies signed Epoch 1
         const ecdh1 = await admin1.nextMsg();
         assert.strictEqual(ecdh1.type, 'ECDH_EXCHANGE');
         const adminEcdh1 = crypto.createECDH('prime256v1');
@@ -223,7 +220,6 @@ async function run() {
         const res1 = await processAdminInit(adminState, aInit1.data.content, privateKey);
         assert.strictEqual(res1.accepted, true);
 
-        // Epoch 1 bidirectional message
         client.sendObj({ type: 'REQ_POW' });
         const mPow1 = await client.nextMsg();
         client.sendObj({ type: 'ASYNC_MSG', user: 'alice', payload: await encGcm(cKey1, JSON.stringify({ p: 'hello-epoch-1', c: 1, t: Date.now() })), powNonce: solvePoW(mPow1.challenge, mPow1.difficulty) });
@@ -232,7 +228,6 @@ async function run() {
         assert.strictEqual(pt1.p, 'hello-epoch-1');
         console.log('[PASS] Test 1: Epoch 1 bilateral handshake & E2EE message');
 
-        // Test 2: Admin reconnects (Epoch 2) — server replays ONLY ECDH_EXCHANGE (no stale INIT)
         admin1.close();
         await new Promise(r => setTimeout(r, 150));
         const admin2 = await authAdmin(PORT, privateKey);
@@ -241,7 +236,6 @@ async function run() {
         assert.strictEqual(replayedEcdh.type, 'ECDH_EXCHANGE');
         assert.strictEqual(replayedEcdh.sessionId, clientSid);
 
-        // Verify no stale INIT was replayed
         let staleInitReplayed = false;
         try {
             const extra = await admin2.nextMsg(250);
@@ -249,7 +243,6 @@ async function run() {
         } catch (_) {}
         assert.strictEqual(staleInitReplayed, false, 'Server must NOT replay stale Epoch 1 INIT on admin reconnect');
 
-        // Admin generates Epoch 2 ECDH keypair
         const adminEcdh2 = crypto.createECDH('prime256v1');
         adminEcdh2.generateKeys();
         const adminPubHex2 = adminEcdh2.getPublicKey('hex');
@@ -261,12 +254,10 @@ async function run() {
         }).toString('base64');
         admin2.sendObj({ type: 'ECDH_EXCHANGE', publicKey: adminPubHex2, targetSession: clientSid, signature: adminSig2 });
 
-        // Edge case Test 3: Replaying stale Epoch 1 INIT during Epoch 2 MUST be rejected
         const staleRes = await processAdminInit(adminState, aInit1.data.content, privateKey);
         assert.strictEqual(staleRes.accepted, false);
         console.log(`[PASS] Test 2 & 3: Stale Epoch 1 INIT not replayed & rejected (${staleRes.reason})`);
 
-        // Client receives Epoch 2 ECDH_EXCHANGE, derives new key, sends fresh INIT bound to adminPubHex2
         const cRecv2 = await client.nextMsg();
         assert.strictEqual(cRecv2.type, 'ECDH_EXCHANGE');
         const cSecret2 = Array.from(clientEcdh.computeSecret(Buffer.from(cRecv2.publicKey, 'hex')));
@@ -290,7 +281,6 @@ async function run() {
         const res2 = await processAdminInit(adminState, aInit2.data.content, privateKey);
         assert.strictEqual(res2.accepted, true, `Epoch 2 INIT must be accepted, got ${res2.reason}`);
 
-        // Bidirectional Epoch 2 messages (client->admin AND admin->client)
         client.sendObj({ type: 'REQ_POW' });
         const mPow2 = await client.nextMsg();
         client.sendObj({ type: 'ASYNC_MSG', user: 'alice', payload: await encGcm(cKey2, JSON.stringify({ p: 'hello-epoch-2', c: 1, t: Date.now() })), powNonce: solvePoW(mPow2.challenge, mPow2.difficulty) });
@@ -304,7 +294,6 @@ async function run() {
         assert.strictEqual(cPt2.p, 'admin-reply-epoch-2');
         console.log('[PASS] Test 4: Bidirectional E2EE messaging succeeds after admin reconnect (Epoch 2)');
 
-        // Edge case Test 5: Substituted client ECDH fingerprint on existing session MUST be rejected
         const forgedInit = crypto.publicEncrypt({
             key: publicKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256'
         }, Buffer.from(JSON.stringify({

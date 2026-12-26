@@ -40,7 +40,6 @@ async function testClientOutboxAndTransport() {
     const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'client.js'), 'utf8');
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
 
-    // Verify HTML structural invariants (<form> wrappers, maxlength, #chat-status)
     assert.ok(indexHtml.includes('<form id="login-form"'), 'index.html must wrap login inputs in <form>');
     assert.ok(indexHtml.includes('<form id="input-area"'), 'index.html must wrap chat input in <form>');
     assert.ok(indexHtml.includes('id="chat-status"'), 'index.html must include visible #chat-status in chat-screen');
@@ -94,7 +93,6 @@ async function testClientOutboxAndTransport() {
     vm.createContext(sandbox);
     vm.runInContext(clientSrc, sandbox);
 
-    // Inject active connection & mock worker to test Outbox FIFO + boundaries directly
     let workerOnMsg = null;
     const mockWorker = {
         postMessage(msg) {
@@ -137,7 +135,6 @@ async function testClientOutboxAndTransport() {
     `, Object.assign(sandbox, { mockWorker }));
     workerOnMsg = mockWorker.onmessage;
 
-    // Test 1: 5 rapid-fire messages in the same tick are delivered 5/5 in exact FIFO order (no overwrite)
     for (let i = 1; i <= 5; i++) {
         dom['msg-input'].value = `rapid-msg-${i}`;
         dom['input-area'].dispatch('submit');
@@ -148,7 +145,6 @@ async function testClientOutboxAndTransport() {
     assert.deepStrictEqual(asyncMsgs.map(f => f.payload), ['ENC:rapid-msg-1', 'ENC:rapid-msg-2', 'ENC:rapid-msg-3', 'ENC:rapid-msg-4', 'ENC:rapid-msg-5']);
     console.log('[PASS] Test 1: 5 rapid-fire client messages queued & sent 5/5 in exact FIFO order');
 
-    // Test 2: Oversized UTF-8 message (700 4-byte emojis = 2800 bytes > 2400) rejected BEFORE encrypt, input preserved
     const emojiBlast = '😀'.repeat(700);
     dom['msg-input'].value = emojiBlast;
     const beforeCount = workerPosted.length;
@@ -158,14 +154,12 @@ async function testClientOutboxAndTransport() {
     assert.ok(dom['messages'].children.some(m => m.textContent.includes('MESSAGE TOO LONG')), 'System error must be shown');
     console.log('[PASS] Test 2: Oversized multi-byte UTF-8 message rejected before encryption with draft preserved');
 
-    // Test 3: Live operator message when client username === 'ADMIN' renders as OPERATOR with opacity unset (not 0.6)
     workerOnMsg({ data: { type: 'DECRYPT_MSG_RESULT', payload: JSON.stringify({ user: 'ADMIN', text: 'hello from op' }), isHistory: false } });
     const liveMsg = dom['messages'].children[dom['messages'].children.length - 1];
     assert.strictEqual(liveMsg.textContent, '> OPERATOR: hello from op');
     assert.notStrictEqual(liveMsg.style.opacity, '0.6');
     console.log('[PASS] Test 3: Live operator message renders as > OPERATOR with full opacity even when client username is ADMIN');
 
-    // Test 4: Disconnected WebSocket returns { ok: false, reason: 'DISCONNECTED' } & disables UI
     const resOversize = vm.runInContext(`sendStrictFrame('x'.repeat(5000))`, sandbox);
     assert.strictEqual(resOversize.ok, false);
     assert.strictEqual(resOversize.reason, 'PAYLOAD_TOO_LARGE');

@@ -112,12 +112,10 @@ async function testWorkerTransferIdAndCleanup() {
         return Array.from(Buffer.concat([iv, Buffer.from(ct)]));
     }
 
-    // Send report.zip (transfer 1: 2 chunks)
     const t1 = crypto.randomBytes(16).toString('hex');
     await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('AAA')) } });
     await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('BBB')) } });
 
-    // Re-send report.zip (transfer 2: 2 chunks, same filename, different transferId)
     const t2 = crypto.randomBytes(16).toString('hex');
     await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('CCC')) } });
     await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('DDD')) } });
@@ -139,14 +137,12 @@ function testStripExifAndUiContracts() {
     assert.ok(!clientSrc.includes('a.click();\n        URL.revokeObjectURL(url);'), 'handleFileDownload must NOT revoke Blob URL synchronously on click');
     assert.ok(clientSrc.includes("appendSystemMessage('CRYPTO/TRANSFER ERROR: ' + data.error)"), 'client.js must surface post-init Worker errors in UI');
 
-    // Extract and test stripExifData with malformed JPEG (segLen = 0)
     const match = adminSrc.match(/function stripExifData\(arrayBuffer\) \{[\s\S]*?\n\}/);
     assert.ok(match, 'stripExifData must exist');
     const sandbox = { DataView, Uint8Array };
     vm.createContext(sandbox);
     vm.runInContext(match[0], sandbox);
 
-    // Malformed JPEG: FF D8 (SOI) + FF E1 (APP1) + 00 00 (segLen = 0 -> would infinite loop without guard)
     const badJpeg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x00, 0xFF, 0xD9]).buffer;
     const out = sandbox.stripExifData(badJpeg);
     assert.ok(out instanceof ArrayBuffer, 'stripExifData must terminate cleanly on malformed JPEG segLen=0');
@@ -186,13 +182,12 @@ async function testLargeFileTransferAndRateLimits() {
         client.sendObj({ type: 'HANDSHAKE', sessionId: clientSid });
         assert.strictEqual((await client.nextMsg()).type, 'HANDSHAKE_ACK');
         client.sendObj({ type: 'ECDH_EXCHANGE', publicKey: crypto.randomBytes(65).toString('hex') });
-        await admin.nextMsg(); // ECDH_EXCHANGE
+        await admin.nextMsg();
 
-        // Test 3: Transfer 512 KB (256 chunks > 50 MSG_RATE_LIMIT) from admin -> server -> client
         const CHUNK_SIZE = 2048;
         const original = crypto.randomBytes(512 * 1024);
         const expectedSha = crypto.createHash('sha256').update(original).digest('hex');
-        const totalChunks = original.length / CHUNK_SIZE; // 256
+        const totalChunks = original.length / CHUNK_SIZE;
         const transferId = crypto.randomBytes(16).toString('hex');
 
         let adminClosed = false;
@@ -231,7 +226,6 @@ async function testLargeFileTransferAndRateLimits() {
         assert.strictEqual(actualSha, expectedSha, 'Reconstructed 512KB file SHA-256 must match 100%');
         console.log(`[PASS] Test 3: 512KB (256 chunks) transferred with 100% SHA-256 integrity and admin stayed OPEN`);
 
-        // Test 4: Regression — non-admin client still rate-limited at 50 frames / 10s
         const spammer = await connectWs(PORT);
         const spamClose = new Promise((resolve, reject) => {
             const t = setTimeout(() => reject(new Error('Non-admin spammer was not rate-limited')), 3000);

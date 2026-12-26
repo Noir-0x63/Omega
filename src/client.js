@@ -38,7 +38,6 @@ const MASTER_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
 INJECT_MASTER_PUBLIC_KEY
 -----END PUBLIC KEY-----`;
 
-// P3: Admin ECDH signature verification
 let adminVerifyKey = null;
 async function getAdminVerifyKey() {
     if (adminVerifyKey) return adminVerifyKey;
@@ -279,8 +278,7 @@ function initWorker() {
                     }
                 }
             };
-            // PARCHE VULN-1: Pasar el secreto ECDH efímero al Worker para el KDF de dos etapas.
-            // ecdhSharedSecret es Uint8Array generada por el ECDH de esta sesión.
+
             worker.postMessage({ type: 'INIT', username: username, token: userToken, sessionId: sessionId, masterPublicPem: MASTER_PUBLIC_KEY, ecdhSecret: ecdhSharedSecret ? Array.from(ecdhSharedSecret) : null, ecdhPubHex: clientEcdhPubHex, adminEcdhPubHex: adminEcdhPubHex });
         } catch (e) {
             reject(e);
@@ -289,7 +287,7 @@ function initWorker() {
 }
 
 async function connect() {
-    // ARQ-02: Fresh ephemeral sessionId and clean E2EE state on every new connection
+
     sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     ecdhKeyPair = null;
     ecdhSharedSecret = null;
@@ -318,9 +316,6 @@ async function connect() {
             if (len === 0) return;
             const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, len)));
 
-            // PFS-FIX: HANDSHAKE_ACK — El servidor ya no hace ECDH.
-            // Al recibir el ACK, el cliente genera su par ECDH efímero y envía
-            // la clave pública para que el servidor la retransmita al Admin.
             if (frame.type === 'HANDSHAKE_ACK') {
                 const clientPubHex = await generateClientECDH();
                 clientEcdhPubHex = clientPubHex;
@@ -328,12 +323,8 @@ async function connect() {
                 return;
             }
 
-            // PFS-FIX: ECDH_EXCHANGE — Recibe la clave pública del Admin (no del servidor).
-            // El servidor solo retransmitió este mensaje sin leerlo (Zero-Knowledge relay).
-            // Ahora el cliente computa el secreto compartido localmente con la clave
-            // pública del Admin y su propia clave privada ECDH efímera.
             if (frame.type === 'ECDH_EXCHANGE') {
-                // P3.2: Verify admin's ECDH signature against master public key
+
                 if (!frame.signature) {
                     ws.close(1008, 'ECDH_NO_SIG');
                     return;
@@ -341,16 +332,15 @@ async function connect() {
                 const ok = await crypto.subtle.verify({ name: 'RSA-PSS', saltLength: 32 },
                     await getAdminVerifyKey(), base64ToBuffer(frame.signature).buffer,
                     new TextEncoder().encode('OMEGA_ECDH:' + sessionId + ':' + frame.publicKey));
-                if (!ok) { ws.close(1008, 'ECDH_AUTH_FAIL'); return; }  // fail-closed
+                if (!ok) { ws.close(1008, 'ECDH_AUTH_FAIL'); return; }
                 adminEcdhPubHex = frame.publicKey;
                 await computeECDHSharedSecret(frame.publicKey);
-                // PARCHE HALLAZGO-C: Abortar si el ECDH no completó correctamente.
+
                 if (!ecdhSharedSecret || !pfsReady) {
                     ws.close(1008, 'PFS_NOT_READY');
                     return;
                 }
-                // Si ya hay un worker activo (re-keying por reconexión del admin),
-                // terminarlo y reinicializar con el nuevo secreto compartido.
+
                 if (worker) worker.terminate();
                 initWorker().catch(e => alert(e));
                 return;

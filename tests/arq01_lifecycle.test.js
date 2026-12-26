@@ -124,7 +124,7 @@ async function run() {
     });
 
     try {
-        // Test 1: Admin survives > 3x ECDH_WINDOW_MS without NO_ECDH close
+
         const admin1 = await authAdmin(PORT, privateKey);
         let admin1Closed = false;
         admin1.on('close', () => { admin1Closed = true; });
@@ -133,10 +133,9 @@ async function run() {
         assert.strictEqual(admin1.readyState, WebSocket.OPEN);
         console.log('[PASS] Test 1: Admin survives > 3x ECDH_WINDOW_MS');
 
-        // Test 2: Regression — idle non-admin client without ECDH is still closed with 1008 NO_ECDH
         const idleClient = await connectWs(PORT);
         idleClient.sendObj({ type: 'HANDSHAKE', sessionId: crypto.randomBytes(16).toString('hex') });
-        await idleClient.nextMsg(); // HANDSHAKE_ACK
+        await idleClient.nextMsg();
         const idleClose = await new Promise((resolve, reject) => {
             const t = setTimeout(() => reject(new Error('Idle client was not closed')), ECDH_WIN + 1200);
             idleClient.once('close', (code, reason) => { clearTimeout(t); resolve({ code, reason: reason.toString() }); });
@@ -145,7 +144,6 @@ async function run() {
         assert.strictEqual(idleClose.reason, 'NO_ECDH');
         console.log('[PASS] Test 2: Non-admin client without ECDH still closed with 1008 NO_ECDH');
 
-        // Test 3: Client disconnect emits SESSION_CLOSED to admin in < 500ms
         const clientSid = crypto.randomBytes(16).toString('hex');
         const c1 = await connectWs(PORT);
         c1.sendObj({ type: 'HANDSHAKE', sessionId: clientSid });
@@ -166,14 +164,13 @@ async function run() {
         assert.ok(elapsed < 500, `Expected < 500ms, got ${elapsed}ms`);
         console.log(`[PASS] Test 3: Single-socket client close emits SESSION_CLOSED in ${elapsed}ms`);
 
-        // Test 4: Edge case MAX_CONN_PER_ID = 2 — closing 1st socket does NOT emit SESSION_CLOSED; closing 2nd DOES
         const multiSid = crypto.randomBytes(16).toString('hex');
         const m1 = await connectWs(PORT);
         m1.sendObj({ type: 'HANDSHAKE', sessionId: multiSid });
         await m1.nextMsg();
         const mPub = crypto.randomBytes(65).toString('hex');
         m1.sendObj({ type: 'ECDH_EXCHANGE', publicKey: mPub });
-        await admin1.nextMsg(); // ECDH_EXCHANGE
+        await admin1.nextMsg();
 
         const m2 = await connectWs(PORT);
         m2.sendObj({ type: 'HANDSHAKE', sessionId: multiSid });
@@ -184,7 +181,7 @@ async function run() {
         try {
             const msg = await admin1.nextMsg(300);
             if (msg.type === 'SESSION_CLOSED') prematureClosed = true;
-        } catch (_) { /* expected timeout: no SESSION_CLOSED yet */ }
+        } catch (_) {  }
         assert.strictEqual(prematureClosed, false, 'Closing 1 of 2 sockets must NOT emit SESSION_CLOSED');
 
         m2.close();
@@ -193,7 +190,6 @@ async function run() {
         assert.strictEqual(multiClosedEvt.sessionId, multiSid);
         console.log('[PASS] Test 4: Multi-socket session only emits SESSION_CLOSED when last socket closes');
 
-        // Test 5: Admin displacement closes previous admin cleanly with 1000 and new admin stays open
         const admin1ClosePromise = new Promise(res => admin1.once('close', (code) => res(code)));
         const admin2 = await authAdmin(PORT, privateKey);
         const displacedCode = await admin1ClosePromise;

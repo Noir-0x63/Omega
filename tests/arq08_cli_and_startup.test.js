@@ -28,7 +28,7 @@ async function run() {
     }));
 
     try {
-        // Test 1: Run `node <abs>/omega.js build` from /tmp (outside repo root)
+
         const buildRes = spawnSync(process.execPath, [OMEGA_JS, 'build'], {
             cwd: os.tmpdir(),
             env: { ...process.env, OMEGA_DATA_DIR: tmpData },
@@ -40,7 +40,6 @@ async function run() {
         assert.ok(fs.existsSync(path.join(REPO_ROOT, 'admin', 'admin-sw.js')));
         console.log('[PASS] Test 1: omega.js build works cleanly from /tmp outside repo root');
 
-        // Test 2: Run `node <abs>/omega.js start` without Tor binary -> zero ENOENT errors
         const startPort = 3498;
         const startProc = spawn(process.execPath, [OMEGA_JS, 'start'], {
             cwd: os.tmpdir(),
@@ -64,7 +63,6 @@ async function run() {
         assert.ok(!err.includes('Tor failed to start'), `Should not attempt to spawn missing Tor binary: ${err}`);
         console.log('[PASS] Test 2: omega.js start without Tor emits single local relay notice and zero ENOENT');
 
-        // Test 3: EADDRINUSE handling — server.start() rejects without printing "started"
         const blocker = http.createServer();
         const busyPort = 3499;
         await new Promise(res => blocker.listen(busyPort, '127.0.0.1', res));

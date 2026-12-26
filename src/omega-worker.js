@@ -1,13 +1,13 @@
 let localKey = null;
 let adminPublicKey = null;
-let attestSignKey = null; // PARCHE HALLAZGO-D: Llave privada ECDSA (nunca se exporta)
+let attestSignKey = null;
 let initResolver;
 const initPromise = new Promise(resolve => { initResolver = resolve; });
 
 let sendCounter = 0;
 let receiveCounter = 0;
 
-const fileChunkCounters = {};  // fileId -> last chunk index
+const fileChunkCounters = {};
 
 function secureBufferToBase64(buffer) {
     let binary = '';
@@ -23,15 +23,11 @@ function base64ToBuffer(b64) {
     return buf.buffer;
 }
 
-// PARCHE VULN-1: KDF de dos etapas PBKDF2 → HKDF para PFS real.
-// Etapa 1 (PBKDF2): Resistencia a fuerza bruta sobre el token del usuario.
-// Etapa 2 (HKDF): Amarra el secreto ECDH efímero. Sin él, la clave AES es irrecuperable.
 async function deriveKey(token, salt, ecdhSecret) {
     const enc = new TextEncoder();
     const tokenBuf = enc.encode(token);
     const saltBuf = enc.encode(salt);
 
-    // Etapa 1: PBKDF2 — deriva bits intermedios (no una clave AES directamente)
     const pbkdfBase = await crypto.subtle.importKey('raw', tokenBuf, 'PBKDF2', false, ['deriveBits']);
     const pbkdfBits = await crypto.subtle.deriveBits(
         { name: 'PBKDF2', salt: saltBuf, iterations: 600000, hash: 'SHA-256' },
@@ -39,8 +35,6 @@ async function deriveKey(token, salt, ecdhSecret) {
         256
     );
 
-    // Etapa 2: HKDF — ata el secreto ECDH efímero como sal para PFS real
-    // Si ecdhSecret no está disponible, se usa un buffer cero (degradación segura)
     const hkdfSalt = ecdhSecret ? new Uint8Array(ecdhSecret) : new Uint8Array(32);
     const hkdfBase = await crypto.subtle.importKey('raw', pbkdfBits, 'HKDF', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
@@ -57,11 +51,10 @@ async function deriveKey(token, salt, ecdhSecret) {
     );
 }
 
-// PARCHE HALLAZGO-D: Par asimétrico ECDSA. La privada queda aislada en el Worker.
 async function generateAttestKeyPair() {
     return await crypto.subtle.generateKey(
         { name: 'ECDSA', namedCurve: 'P-256' },
-        false, // privateKey.extractable = false
+        false,
         ['sign', 'verify']
     );
 }
@@ -108,7 +101,7 @@ self.onmessage = async (e) => {
     const d = e.data;
     try {
         if (d.type === 'INIT') {
-            // PARCHE HALLAZGO-B: Fallo duro si no hay secreto ECDH efímero.
+
             if (!d.ecdhSecret || !Array.isArray(d.ecdhSecret) || d.ecdhSecret.length < 32) {
                 self.postMessage({ type: 'ERROR', error: 'SEC_FAULT_NO_ECDH' });
                 return;
@@ -116,7 +109,6 @@ self.onmessage = async (e) => {
 
             localKey = await deriveKey(d.token, d.sessionId, d.ecdhSecret);
 
-            // PARCHE HALLAZGO-D: Generar par ECDSA efímero. Privada aislada en Worker.
             const attestKeyPair = await generateAttestKeyPair();
             attestSignKey = attestKeyPair.privateKey;
 
@@ -125,17 +117,12 @@ self.onmessage = async (e) => {
             adminPublicKey = await crypto.subtle.importKey('spki', binaryDer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
 
             const enc = new TextEncoder();
-            // P3.3 + ARQ-02: Compute bilateral ECDH fingerprints (client + admin epoch)
+
             const ecdhFpBuf = await crypto.subtle.digest('SHA-256', enc.encode(d.ecdhPubHex || ''));
             const ecdhFingerprint = secureBufferToBase64(ecdhFpBuf);
             const adminEcdhFpBuf = await crypto.subtle.digest('SHA-256', enc.encode(d.adminEcdhPubHex || ''));
             const adminEcdhFingerprint = secureBufferToBase64(adminEcdhFpBuf);
 
-            // PFS-FIX: El ecdhSecret ya NO se incluye en el payload RSA.
-            // Incluirlo antes destruía el PFS, ya que un compromiso futuro de la
-            // clave RSA privada permitía extraer el secreto efímero y descifrar
-            // todas las sesiones pasadas. Ahora el ECDH es estrictamente E2EE
-            // entre Cliente y Admin — el secreto compartido NUNCA sale de la memoria.
             const initPayloadBuf = enc.encode(JSON.stringify({
                 token: d.token,
                 username: d.username,
@@ -150,9 +137,8 @@ self.onmessage = async (e) => {
                 return;
             }
             const encInit = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, adminPublicKey, initPayloadBuf);
-            crypto.getRandomValues(initPayloadBuf); // PARCHE AUDITORIA: Destruir buffer de handshake (contiene token)
+            crypto.getRandomValues(initPayloadBuf);
 
-            // PARCHE HALLAZGO-D: Exportar SOLO la llave PÚBLICA (SPKI).
             const attestPubSpki = await crypto.subtle.exportKey('spki', attestKeyPair.publicKey);
 
             initResolver();
@@ -163,7 +149,7 @@ self.onmessage = async (e) => {
         if (d.type === 'ATTEST_CHALLENGE') {
             await initPromise;
             const challengeBuf = new TextEncoder().encode(d.challenge);
-            // PARCHE HALLAZGO-D: Firmar con ECDSA (llave privada aislada).
+
             const sig = await crypto.subtle.sign(
                 { name: 'ECDSA', hash: { name: 'SHA-256' } },
                 attestSignKey,
@@ -187,19 +173,19 @@ self.onmessage = async (e) => {
             const payloadWithCounter = JSON.stringify({ p: d.payload, c: sendCounter, t: Date.now() });
             const plainBuf = enc.encode(payloadWithCounter);
             const encData = await aesGcmEncrypt(localKey, plainBuf);
-            plainBuf.fill(0); // P8/I4: Zeroize plaintext buffer
+            plainBuf.fill(0);
             self.postMessage({ type: 'ENCRYPT_VAULT_RESULT', payload: secureBufferToBase64(encData), msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_MSG') {
             const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
             const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
-            decBuf.fill(0); // P8/I4: Zeroize buffer after parsing
+            decBuf.fill(0);
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
             receiveCounter = decodedObj.c;
             self.postMessage({ type: 'DECRYPT_MSG_RESULT', payload: decodedObj.p, msgId: d.msgId, isHistory: Boolean(d.isHistory) });
 
         } else if (d.type === 'DECRYPT_FILE_CHUNK') {
-            // P8/C2 + ARQ-04: Key anti-replay counter by unique transferId (fallback filename)
+
             const transferKey = d.transferId || d.filename;
             if (fileChunkCounters[transferKey] !== undefined && d.chunkIndex <= fileChunkCounters[transferKey]) {
                 self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY', transferId: d.transferId, filename: d.filename });

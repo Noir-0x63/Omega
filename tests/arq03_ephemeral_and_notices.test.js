@@ -81,7 +81,7 @@ async function authAdmin(port, privateKeyPem) {
 }
 
 async function run() {
-    // Static invariant: zero vault.json / messageVault references in src/server.js, SYSTEM_NOTICE handled in admin-client.js
+
     const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
     const adminSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'admin-client.js'), 'utf8');
     assert.ok(!serverSrc.includes('vault.json'), 'src/server.js must not reference vault.json');
@@ -117,7 +117,6 @@ async function run() {
     try {
         const admin = await authAdmin(PORT, privateKey);
 
-        // Test 2: Periodic sweep emits SYSTEM_NOTICE to adminSocket (no HISTORY, no vault.json)
         let notice = null;
         for (let i = 0; i < 5; i++) {
             const msg = await admin.nextMsg(2000);
@@ -128,7 +127,6 @@ async function run() {
         assert.strictEqual(notice.code, 'EPHEMERAL_PURGE_COMPLETE');
         console.log('[PASS] Test 2: Periodic sweep emits SYSTEM_NOTICE (EPHEMERAL_PURGE_COMPLETE)');
 
-        // Test 3: Client sends ASYNC_MSG -> relayed to admin, zero vault.json created on disk
         const sid = crypto.randomBytes(16).toString('hex');
         const client = await connectWs(PORT);
         client.sendObj({ type: 'HANDSHAKE', sessionId: sid });
@@ -152,7 +150,6 @@ async function run() {
         }
         assert.strictEqual(gotAsync, true, 'ASYNC_MSG must be relayed to admin');
 
-        // Test 4: Admin PURGE broadcasts PURGE_EVENT to client and admin
         admin.sendObj({ type: 'PURGE' });
         let clientGotPurge = false;
         for (let i = 0; i < 5; i++) {
@@ -161,7 +158,6 @@ async function run() {
         }
         assert.strictEqual(clientGotPurge, true, 'Client must receive PURGE_EVENT on admin PURGE');
 
-        // Verify vault.json was NEVER created on disk
         assert.strictEqual(fs.existsSync(path.join(tmpDir, 'vault.json')), false, 'vault.json must NEVER be created');
         console.log('[PASS] Test 3 & 4: ASYNC_MSG relayed, PURGE_EVENT delivered, and zero vault.json on disk');
 

@@ -58,7 +58,6 @@ async function run() {
     vm.runInContext(adminSrc, sandbox);
     vm.runInContext(`ws = new WebSocket(); selectedSessionId = null;`, sandbox);
 
-    // Test 1: Broadcast with 0 active users -> 0 frames sent, draft preserved, SYSTEM notice shown
     dom['msg-input'].value = 'Alert all!';
     await dom['admin-chat-form'].dispatchAsync('submit');
     assert.strictEqual(sentFrames.length, 0);
@@ -66,7 +65,6 @@ async function run() {
     assert.ok(dom['messages'].children.some(m => m.textContent.includes('NO ACTIVE USERS FOR BROADCAST')));
     console.log('[PASS] Test 1: Broadcast with 0 active users warns cleanly and preserves draft');
 
-    // Test 2: Broadcast E2EE fan-out to 2 simultaneous clients with distinct AES-256-GCM keys
     const keyA = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     const keyB = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     const sidA = 'a'.repeat(32);
@@ -99,7 +97,6 @@ async function run() {
     assert.strictEqual(decB.c, 1);
     console.log('[PASS] Test 2: Broadcast E2EE fan-out delivers distinct encrypted frames to both clients');
 
-    // Test 3: Edge case — oversized UTF-8 message in Broadcast mode rejected without mutating sendCounters
     sentFrames.length = 0;
     dom['msg-input'].value = 'x'.repeat(2500);
     await dom['admin-chat-form'].dispatchAsync('submit');
@@ -109,7 +106,6 @@ async function run() {
     assert.strictEqual(vm.runInContext('users[sidB].sendCounter', sandbox), 1);
     console.log('[PASS] Test 3: Oversized Broadcast message rejected before encrypting without mutating counters');
 
-    // Test 4: Edge case — disconnected WebSocket in Broadcast mode does not mutate counters or clear draft
     mockWs.readyState = 3;
     dom['msg-input'].value = 'Offline broadcast';
     await dom['admin-chat-form'].dispatchAsync('submit');
