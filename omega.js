@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 const crypto = require('crypto');
 const fs = require('fs');
-const readline = require('readline');
 const { spawn } = require('child_process');
 const path = require('path');
+const esbuild = require('esbuild');
 const { computeAdminPath } = require('./src/admin-path');
 
 const THEME = {
@@ -24,10 +24,18 @@ const rootPath = (...parts) => path.join(ROOT_DIR, ...parts);
 function log(...args) { console.log(PROG, ...args); }
 function error(...args) { console.error(PROG, ...args); }
 
+function resolveSecretsPath() {
+    const jsonPath = dataPath('server_secrets.json');
+    if (fs.existsSync(jsonPath)) return jsonPath;
+    const legacyPath = dataPath('server_secrets.enc');
+    if (fs.existsSync(legacyPath)) return legacyPath;
+    return jsonPath;
+}
+
 function hasIdentity() {
     return fs.existsSync(dataPath('master_public.pem'))
         && fs.existsSync(dataPath('master_private.enc'))
-        && fs.existsSync(dataPath('server_secrets.enc'));
+        && (fs.existsSync(dataPath('server_secrets.json')) || fs.existsSync(dataPath('server_secrets.enc')));
 }
 
 let pipedLines = [];
@@ -64,8 +72,45 @@ function nextPipedLine() {
 function askPassphrase(prompt) {
     if (process.stdin.isTTY) {
         return new Promise((resolve) => {
-            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-            rl.question(prompt, (answer) => { rl.close(); resolve(answer); });
+            const stdin = process.stdin;
+            const wasRaw = stdin.isRaw;
+            process.stdout.write(prompt);
+            stdin.setRawMode(true);
+            stdin.resume();
+            stdin.setEncoding('utf8');
+            let value = '';
+            const cleanup = () => {
+                stdin.removeListener('data', onData);
+                stdin.setRawMode(Boolean(wasRaw));
+                stdin.pause();
+            };
+            const onData = (ch) => {
+                for (const c of ch) {
+                    if (c === '\r' || c === '\n') {
+                        cleanup();
+                        process.stdout.write('\n');
+                        resolve(value);
+                        return;
+                    }
+                    if (c === '\u0003') {
+                        cleanup();
+                        process.stdout.write('\n');
+                        process.exit(130);
+                    }
+                    if (c === '\u0004') {
+                        cleanup();
+                        process.stdout.write('\n');
+                        resolve(value);
+                        return;
+                    }
+                    if (c === '\u007f' || c === '\b') {
+                        value = value.slice(0, -1);
+                    } else if (c >= ' ') {
+                        value += c;
+                    }
+                }
+            };
+            stdin.on('data', onData);
         });
     }
 
@@ -134,48 +179,33 @@ async function cmdKeygen() {
         adminSecret: adminSecret.toString('hex'),
         serverNonce: serverNonce.toString('hex')
     };
-    fs.writeFileSync(dataPath('server_secrets.enc'), JSON.stringify(secretsEnvelope, null, 2), { mode: 0o600 });
+    fs.writeFileSync(dataPath('server_secrets.json'), JSON.stringify(secretsEnvelope, null, 2), { mode: 0o600 });
 
     console.log('');
     log('master_public.pem    - Public key (safe to distribute)');
     log('master_private.enc   - Encrypted private key (AES-256-GCM + PBKDF2)');
-    log('server_secrets.enc   - Derived server secrets');
+    log('server_secrets.json  - Derived server secrets (0600)');
     log('WARNING: Memorize your passphrase. There is no recovery without it.');
 }
 
-function minifyJS(code) {
-    let result = '';
-    let i = 0;
-    while (i < code.length) {
-        if (code[i] === "'" || code[i] === '"' || code[i] === '`') {
-            const quote = code[i];
-            result += code[i++];
-            while (i < code.length && code[i] !== quote) {
-                if (code[i] === '\\') { result += code[i++]; }
-                if (i < code.length) result += code[i++];
-            }
-            if (i < code.length) result += code[i++];
-        }
-        else if (code[i] === '/' && code[i + 1] === '/') {
-            while (i < code.length && code[i] !== '\n') i++;
-        }
-        else if (code[i] === '/' && code[i + 1] === '*') {
-            i += 2;
-            while (i < code.length - 1 && !(code[i] === '*' && code[i + 1] === '/')) i++;
-            i += 2;
-        }
-        else {
-            result += code[i++];
-        }
+function bundleJS(entryPath, replacements = {}) {
+    const result = esbuild.buildSync({
+        entryPoints: [entryPath],
+        bundle: true,
+        minify: true,
+        format: 'iife',
+        target: 'es2022',
+        write: false
+    });
+    let code = result.outputFiles[0].text;
+    for (const [k, v] of Object.entries(replacements)) {
+        code = code.replace(k, v);
     }
-    return result
-        .replace(/^\s+/gm, '')
-        .replace(/\n{2,}/g, '\n')
-        .trim();
+    return code;
 }
 
 function loadSecrets() {
-    const secrets = JSON.parse(fs.readFileSync(dataPath('server_secrets.enc'), 'utf8'));
+    const secrets = JSON.parse(fs.readFileSync(resolveSecretsPath(), 'utf8'));
     return { adminToken: secrets.adminSecret, serverNonce: secrets.serverNonce };
 }
 
@@ -191,18 +221,15 @@ function cmdBuild() {
         .replace('-----END PUBLIC KEY-----', '')
         .trim();
 
-    const workerRaw = fs.readFileSync(rootPath('src', 'omega-worker.js'), 'utf8');
-    const workerMinified = minifyJS(workerRaw);
+    const workerMinified = bundleJS(rootPath('src', 'omega-worker.js'));
     const goldHash = crypto.createHash('sha512').update(workerMinified).digest('hex');
 
-    const clientJsRaw = fs.readFileSync(rootPath('src', 'client.js'), 'utf8');
-    const clientJsInjected = clientJsRaw
-        .replace('INJECT_MASTER_PUBLIC_KEY', pemContents)
-        .replace('INJECT_EXPECTED_HASH', goldHash);
-    const clientMinified = minifyJS(clientJsInjected);
+    const clientMinified = bundleJS(rootPath('src', 'client.js'), {
+        INJECT_MASTER_PUBLIC_KEY: pemContents,
+        INJECT_EXPECTED_HASH: goldHash
+    });
 
-    const adminClientRaw = fs.readFileSync(rootPath('src', 'admin-client.js'), 'utf8');
-    const adminClientMinified = minifyJS(adminClientRaw);
+    const adminClientMinified = bundleJS(rootPath('src', 'admin-client.js'));
 
     fs.mkdirSync(rootPath('public'), { recursive: true });
     fs.writeFileSync(rootPath('public', 'omega-worker.js'), workerMinified);
@@ -282,7 +309,7 @@ function rotateOnionIdentity() {
                     fs.writeFileSync(filePath, crypto.randomBytes(fs.statSync(filePath).size));
                 }
                 fs.unlinkSync(filePath);
-            } catch (e) {  }
+            } catch (e) { console.warn('[CLI] [ERR]', e && e.message ? e.message : e); }
         }
     } else {
         fs.mkdirSync(torOnionDir, { recursive: true });
@@ -357,7 +384,7 @@ async function cmdStart() {
 
     const shutdown = () => {
         console.log(`\n${THEME.GRAY}> Shutting down...${THEME.RESET}`);
-        if (tor) { try { tor.kill(); } catch (e) {  } }
+        if (tor) { try { tor.kill(); } catch (e) { console.warn('[CLI] [ERR]', e && e.message ? e.message : e); } }
         process.exit();
     };
     process.on('SIGINT', shutdown);

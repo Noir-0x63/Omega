@@ -8,6 +8,7 @@ package-lock.json
 *.enc
 *.pem
 *.key
+server_secrets.json
 admin_token.txt
 ACCESO_ADMIN.txt
 GOLD_HASH.txt

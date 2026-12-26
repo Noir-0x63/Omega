@@ -1,3 +1,7 @@
+const { bufferToBase64, base64ToBuffer, hexToBuffer } = require('./shared/encoding');
+const { deriveKey: deriveKeyShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
+const { encodeStrictFrameString, decodeStrictFrame } = require('./shared/framing');
+
 let ws = null;
 let masterPrivateKey = null;
 let masterSignKey = null;
@@ -11,29 +15,12 @@ const sessionECDHSecrets = {};
 const sessionEcdhPubHex = {};
 const sessionAdminEcdhFp = {};
 
-function bufferToBase64(buf) {
-    let binary = '';
-    const bytes = new Uint8Array(buf);
-    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
-}
-
-function base64ToBuffer(b64) {
-    return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-}
-
 async function importKeys(pem) {
     const clean = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----|\s/g, '');
     const binary = base64ToBuffer(clean);
     masterPrivateKey = await crypto.subtle.importKey('pkcs8', binary.buffer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
     masterSignKey = await crypto.subtle.importKey('pkcs8', binary.buffer, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
     crypto.getRandomValues(binary);
-}
-
-function hexToBuffer(hex) {
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < hex.length; i += 2) bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
-    return bytes;
 }
 
 async function decryptEncryptedKey(envelopeJson, passphrase) {
@@ -105,46 +92,17 @@ document.getElementById('file-input').onchange = async (e) => {
 
 document.getElementById('pem-upload').onclick = () => document.getElementById('file-input').click();
 
-async function deriveKey(token, salt, ecdhSecret) {
-    const enc = new TextEncoder();
-    const saltBuf = enc.encode(salt);
-
-    const pbkdfBase = await crypto.subtle.importKey('raw', enc.encode(token), 'PBKDF2', false, ['deriveBits']);
-    const pbkdfBits = await crypto.subtle.deriveBits(
-        { name: 'PBKDF2', salt: saltBuf, iterations: 600000, hash: 'SHA-256' },
-        pbkdfBase,
-        256
-    );
-
-    const hkdfSalt = (ecdhSecret && ecdhSecret.length > 0) ? new Uint8Array(ecdhSecret) : new Uint8Array(32);
-    const hkdfBase = await crypto.subtle.importKey('raw', pbkdfBits, 'HKDF', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
-        {
-            name: 'HKDF',
-            salt: hkdfSalt,
-            info: new TextEncoder().encode('omega-v1-msg-key'),
-            hash: 'SHA-256'
-        },
-        hkdfBase,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-    );
+function deriveKey(token, salt, ecdhSecret) {
+    const secret = (ecdhSecret && ecdhSecret.length > 0) ? ecdhSecret : null;
+    return deriveKeyShared(crypto.subtle, token, salt, secret);
 }
 
-async function decryptAesGcm(buf, key) {
-    const iv = buf.slice(0, 12);
-    const c = buf.slice(12);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, c));
+function decryptAesGcm(buf, key, additionalData) {
+    return decryptAesGcmWithIv(crypto.subtle, key, buf, additionalData);
 }
 
-async function encryptAesGcm(buf, key, additionalData) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const params = additionalData ? { name: 'AES-GCM', iv, additionalData } : { name: 'AES-GCM', iv };
-    const c = await crypto.subtle.encrypt(params, key, buf);
-    const r = new Uint8Array(iv.length + c.byteLength);
-    r.set(iv, 0); r.set(new Uint8Array(c), iv.length);
-    return r;
+function encryptAesGcm(buf, key, additionalData) {
+    return encryptAesGcmWithIv(crypto, buf, key, additionalData);
 }
 
 const MAX_PLAIN_MSG_BYTES = 2400;
@@ -153,16 +111,10 @@ function sendStrictFrame(obj) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
         return { ok: false, reason: 'DISCONNECTED', byteLength: 0 };
     }
-    const bytes = new TextEncoder().encode(JSON.stringify(obj));
-    if (bytes.length > 4092) {
-        return { ok: false, reason: 'PAYLOAD_TOO_LARGE', byteLength: bytes.length };
-    }
-    const frame = new Uint8Array(4096);
-    window.crypto.getRandomValues(frame);
-    new DataView(frame.buffer).setUint32(0, bytes.length, true);
-    frame.set(bytes, 4);
-    ws.send(frame);
-    return { ok: true, byteLength: bytes.length };
+    const res = encodeStrictFrameString(JSON.stringify(obj), (buf) => window.crypto.getRandomValues(buf));
+    if (!res.ok) return { ok: false, reason: res.reason, byteLength: res.byteLength };
+    ws.send(res.frame);
+    return { ok: true, byteLength: res.byteLength };
 }
 
 function setAdminConnectedUi(connected, label) {
@@ -257,10 +209,8 @@ function connectAdmin() {
     };
     ws.onmessage = async (e) => {
         try {
-            const view = new DataView(e.data);
-            const len = view.getUint32(0, true);
-            if (len === 0) return;
-            const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, len)));
+            const frame = decodeStrictFrame(e.data);
+            if (!frame) return;
 
             if (frame.type === 'AUTH_CHALLENGE') {
 
@@ -289,7 +239,7 @@ function connectAdmin() {
                         { name: 'RSA-PSS', saltLength: 32 }, masterSignKey,
                         new TextEncoder().encode('OMEGA_ECDH:' + frame.sessionId + ':' + publicKeyHex));
                     sendStrictFrame({ type: 'ECDH_EXCHANGE', publicKey: publicKeyHex, targetSession: frame.sessionId, signature: bufferToBase64(sig) });
-                } catch (err) { }
+                } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
             }
 
             if (frame.type === 'NEW_MESSAGE') {
@@ -335,7 +285,7 @@ function connectAdmin() {
                         };
                         if (msg.sessionHash) hashToId[msg.sessionHash] = sessId;
                         updateUserList();
-                    } catch (err) { }
+                    } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
                 } else if (msg.type === 'ASYNC_MSG') {
                     try {
                         const sessHash = msg.s;
@@ -348,10 +298,10 @@ function connectAdmin() {
                         if (decodedObj.c <= u.receiveCounter) return;
                         u.receiveCounter = decodedObj.c;
                         let text = decodedObj.p;
-                        try { text = JSON.parse(text).text || text; } catch (e) { }
+                        try { text = JSON.parse(text).text || text; } catch (e) { console.warn('[ADMIN] [ERR]', e && e.message ? e.message : e); }
                         messages.push({ from: sessId, text });
                         if (selectedSessionId === sessId || selectedSessionId === null) renderMessages();
-                    } catch (err) { }
+                    } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
                 }
             } else if (frame.type === 'SESSION_CLOSED' && frame.sessionId) {
                 const sid = frame.sessionId;
@@ -372,7 +322,7 @@ function connectAdmin() {
                 messages.push({ from: 'SYSTEM', to: 'ALL', text: frame.message || frame.code || 'SYSTEM NOTICE' });
                 renderMessages();
             } else if (frame.type === 'PURGE_EVENT') { location.reload(); }
-        } catch (err) { }
+        } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
     };
 }
 
@@ -482,7 +432,7 @@ document.getElementById('broadcast-btn').onclick = () => {
 
 document.getElementById('purge-btn').onclick = async () => {
     if (!confirm('PURGE ALL DATA?')) return;
-    try { sendStrictFrame({ type: 'PURGE' }); } catch (err) { }
+    try { sendStrictFrame({ type: 'PURGE' }); } catch (err) { console.warn('[ADMIN] [ERR]', err && err.message ? err.message : err); }
 };
 
 document.getElementById('zip-upload').onchange = async (e) => {
@@ -563,6 +513,6 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
         zipBtn.addEventListener('click', function () { zipInput.click(); });
     }
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/admin-sw.js').catch(function () { });
+        navigator.serviceWorker.register('/admin-sw.js').catch(function (err) { console.warn('[ADMIN] [SW_REG_ERR]', err && err.message ? err.message : err); });
     }
 })();

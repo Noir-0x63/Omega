@@ -98,6 +98,7 @@ async function testWorkerTransferIdAndCleanup() {
         setTimeout,
         btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
         atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+        require: (p) => require(path.resolve(__dirname, '..', 'src', p)),
         self: { postMessage(msg) { posted.push(msg); } }
     };
     vm.createContext(sandbox);
@@ -158,7 +159,7 @@ async function testLargeFileTransferAndRateLimits() {
         privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
     });
     fs.writeFileSync(path.join(tmpDir, 'master_public.pem'), publicKey);
-    fs.writeFileSync(path.join(tmpDir, 'server_secrets.enc'), JSON.stringify({
+    fs.writeFileSync(path.join(tmpDir, 'server_secrets.json'), JSON.stringify({
         version: 1,
         adminSalt: crypto.randomBytes(32).toString('hex'),
         adminSecret: crypto.randomBytes(32).toString('hex'),

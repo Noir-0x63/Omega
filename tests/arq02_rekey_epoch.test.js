@@ -149,7 +149,7 @@ async function run() {
         privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
     });
     fs.writeFileSync(path.join(tmpDir, 'master_public.pem'), publicKey);
-    fs.writeFileSync(path.join(tmpDir, 'server_secrets.enc'), JSON.stringify({
+    fs.writeFileSync(path.join(tmpDir, 'server_secrets.json'), JSON.stringify({
         version: 1,
         adminSalt: crypto.randomBytes(32).toString('hex'),
         adminSecret: crypto.randomBytes(32).toString('hex'),

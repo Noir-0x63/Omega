@@ -20,7 +20,7 @@ async function run() {
     });
     fs.writeFileSync(path.join(tmpData, 'master_public.pem'), publicKey);
     fs.writeFileSync(path.join(tmpData, 'master_private.enc'), '{"version":1}');
-    fs.writeFileSync(path.join(tmpData, 'server_secrets.enc'), JSON.stringify({
+    fs.writeFileSync(path.join(tmpData, 'server_secrets.json'), JSON.stringify({
         version: 1,
         adminSalt: crypto.randomBytes(32).toString('hex'),
         adminSecret: crypto.randomBytes(32).toString('hex'),

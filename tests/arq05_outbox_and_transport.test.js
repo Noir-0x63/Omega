@@ -83,6 +83,7 @@ async function testClientOutboxAndTransport() {
         alert: () => {},
         btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
         atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+        require: (p) => require(path.resolve(__dirname, '..', 'src', p)),
         WebSocket: Object.assign(function () { return mockWs; }, { OPEN: 1 }),
         document: {
             getElementById: (id) => dom[id] || null,

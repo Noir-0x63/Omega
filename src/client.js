@@ -1,3 +1,6 @@
+const { base64ToBuffer } = require('./shared/encoding');
+const { encodeStrictFrameString, decodeStrictFrame } = require('./shared/framing');
+
 let ws = null;
 let worker = null;
 let username = '';
@@ -7,7 +10,7 @@ const activeBlobUrls = new Set();
 
 function revokeAllBlobUrls() {
     for (const url of activeBlobUrls) {
-        try { URL.revokeObjectURL(url); } catch (e) { }
+        try { URL.revokeObjectURL(url); } catch (e) { console.warn('[CLIENT] [ERR]', e && e.message ? e.message : e); }
     }
     activeBlobUrls.clear();
 }
@@ -66,16 +69,10 @@ function sendStrictFrame(payload) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
         return { ok: false, reason: 'DISCONNECTED', byteLength: 0 };
     }
-    const bytes = new TextEncoder().encode(payload);
-    if (bytes.length > 4092) {
-        return { ok: false, reason: 'PAYLOAD_TOO_LARGE', byteLength: bytes.length };
-    }
-    const frame = new Uint8Array(4096);
-    window.crypto.getRandomValues(frame);
-    new DataView(frame.buffer).setUint32(0, bytes.length, true);
-    frame.set(bytes, 4);
-    ws.send(frame);
-    return { ok: true, byteLength: bytes.length };
+    const res = encodeStrictFrameString(payload, (buf) => window.crypto.getRandomValues(buf));
+    if (!res.ok) return { ok: false, reason: res.reason, byteLength: res.byteLength };
+    ws.send(res.frame);
+    return { ok: true, byteLength: res.byteLength };
 }
 
 function appendSystemMessage(text) {
@@ -135,13 +132,6 @@ function handleFileDownload(filename, blob) {
     msg.appendChild(btn);
     list.appendChild(msg);
     list.scrollTop = list.scrollHeight;
-}
-
-function base64ToBuffer(b64) {
-    const bin = atob(b64);
-    const buf = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-    return buf;
 }
 
 function drainOutbox() {
@@ -321,10 +311,8 @@ async function connect() {
     };
     ws.onmessage = async (e) => {
         try {
-            const view = new DataView(e.data);
-            const len = view.getUint32(0, true);
-            if (len === 0) return;
-            const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, len)));
+            const frame = decodeStrictFrame(e.data);
+            if (!frame) return;
 
             if (frame.type === 'HANDSHAKE_ACK') {
                 const clientPubHex = await generateClientECDH();
@@ -398,7 +386,7 @@ async function connect() {
                 document.getElementById('purge-screen').classList.add('active');
                 if (ws) ws.close();
             }
-        } catch (err) { }
+        } catch (err) { console.warn('[CLIENT] [ERR]', err && err.message ? err.message : err); }
     };
     ws.onclose = () => {
         clearInterval(attestationInterval);

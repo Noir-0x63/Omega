@@ -6,6 +6,8 @@ const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
 const { computeAdminPath: computeAdminPathForTs, isValidAdminPath: verifyAdminPathToken } = require('./admin-path');
+const { sendStrictFrameOnSocket, decodeStrictFrame } = require('./shared/framing');
+const { SOCKET_STATE, clearPhaseTimer, setPhaseTimer, transitionSocketState } = require('./server/session-store');
 
 let adminSocket = null;
 let RELAY_ENABLED = true;
@@ -29,11 +31,14 @@ async function initSecrets(customDir) {
         dataDir = customDir;
     }
     try {
-        const secrets = JSON.parse(fsSync.readFileSync(path.join(dataDir, 'server_secrets.enc'), 'utf8'));
+        const jsonPath = path.join(dataDir, 'server_secrets.json');
+        const legacyPath = path.join(dataDir, 'server_secrets.enc');
+        const secretsPath = fsSync.existsSync(jsonPath) ? jsonPath : legacyPath;
+        const secrets = JSON.parse(fsSync.readFileSync(secretsPath, 'utf8'));
         HMAC_SECRET = secrets.adminSecret;
         SERVER_NONCE = secrets.serverNonce;
     } catch (e) {
-        console.error('[SERVER] CRITICAL: server_secrets.enc not found.');
+        console.error('[SERVER] CRITICAL: server_secrets.json not found.');
     }
 }
 
@@ -92,47 +97,6 @@ const wss = new WebSocket.Server({ noServer: true });
 const sessionEcdhFp = new Map();
 const ECDH_WINDOW_MS = Number(process.env.OMEGA_ECDH_WINDOW_MS) || 5000;
 
-const SOCKET_STATE = Object.freeze({
-    PENDING_HANDSHAKE: 'PENDING_HANDSHAKE',
-    WAIT_ROLE: 'WAIT_ROLE',
-    ADMIN_AUTHENTICATING: 'ADMIN_AUTHENTICATING',
-    CLIENT_ACTIVE: 'CLIENT_ACTIVE',
-    ADMIN_ACTIVE: 'ADMIN_ACTIVE',
-    CLOSED: 'CLOSED'
-});
-
-function clearPhaseTimer(ws, name) {
-    if (!ws || !ws.phaseTimers) return;
-    const entry = ws.phaseTimers.get(name);
-    if (!entry) return;
-    if (entry.isInterval) clearInterval(entry.handle);
-    else clearTimeout(entry.handle);
-    ws.phaseTimers.delete(name);
-}
-
-function clearAllPhaseTimers(ws) {
-    if (!ws || !ws.phaseTimers) return;
-    for (const name of Array.from(ws.phaseTimers.keys())) {
-        clearPhaseTimer(ws, name);
-    }
-}
-
-function setPhaseTimer(ws, name, fn, ms, isInterval = false) {
-    clearPhaseTimer(ws, name);
-    const handle = isInterval ? setInterval(fn, ms) : setTimeout(() => {
-        ws.phaseTimers.delete(name);
-        fn();
-    }, ms);
-    ws.phaseTimers.set(name, { handle, isInterval });
-    return handle;
-}
-
-function transitionSocketState(ws, nextState) {
-    if (!ws) return;
-    clearAllPhaseTimers(ws);
-    ws.state = nextState;
-}
-
 function teardownClientSession(sessionId, reason = 'DISCONNECTED') {
     const wasAnnounced = sessionEcdhFp.has(sessionId);
     sessionSockets.delete(sessionId);
@@ -170,8 +134,8 @@ setInterval(() => {
             if (sockets) {
                 for (const s of sockets) {
                     transitionSocketState(s, SOCKET_STATE.CLOSED);
-                    try { sendStrictFrame(s, { type: 'SESSION_EXPIRED' }); } catch (e) { }
-                    try { s.close(1008, 'Session expired'); } catch (e) { }
+                    try { sendStrictFrame(s, { type: 'SESSION_EXPIRED' }); } catch (e) { console.warn('[SERVER] [ERR]', e && e.message ? e.message : e); }
+                    try { s.close(1008, 'Session expired'); } catch (e) { console.warn('[SERVER] [ERR]', e && e.message ? e.message : e); }
                 }
             }
             teardownClientSession(sessionId, 'EXPIRED');
@@ -262,20 +226,16 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 function sendStrictFrame(ws, payloadObj) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try {
-        const payloadBytes = Buffer.from(JSON.stringify(payloadObj), 'utf8');
-        if (payloadBytes.length > 4092) {
-            console.warn('[SERVER] Dropped oversized frame:', payloadBytes.length);
-            return false;
-        }
-        const frame = Buffer.alloc(4096);
-        crypto.randomFillSync(frame);
-        frame.writeUint32LE(payloadBytes.length, 0);
-        payloadBytes.copy(frame, 4);
-        ws.send(frame);
-        return true;
-    } catch (e) { return false; }
+    const res = sendStrictFrameOnSocket(
+        ws,
+        payloadObj,
+        (buf) => crypto.randomFillSync(buf),
+        (err) => console.warn('[SERVER] [SEND_FRAME_ERR]', err && err.message ? err.message : err)
+    );
+    if (!res.ok && res.reason === 'FRAME_TOO_LARGE') {
+        console.warn('[SERVER] Dropped oversized frame:', res.size);
+    }
+    return res.ok;
 }
 
 wss.on('connection', (ws) => {
@@ -302,12 +262,7 @@ wss.on('connection', (ws) => {
         if (message.length !== 4096) return;
 
         try {
-            const len = message.readUint32LE(0);
-            if (len === 0) return;
-            if (len > 4092) return;
-            const rawJson = message.subarray(4, 4 + len).toString('utf8');
-            const data = JSON.parse(rawJson);
-
+            const data = decodeStrictFrame(message);
             if (!data || typeof data.type !== 'string') return;
 
             if (!ws.sessionId && data.type !== 'HANDSHAKE') return ws.close(1008);
@@ -499,7 +454,7 @@ wss.on('connection', (ws) => {
                         ws.attestFailCount++;
                         ws.attestChallenge = null;
                         if (ws.attestFailCount >= 3) {
-                            try { ws.close(1008, 'Attestation timeout'); } catch (e) { }
+                            try { ws.close(1008, 'Attestation timeout'); } catch (e) { console.warn('[SERVER] [ERR]', e && e.message ? e.message : e); }
                         }
                     }, 5000);
                     sendStrictFrame(ws, { type: 'ATTEST_CHALLENGE', challenge });
@@ -592,7 +547,7 @@ wss.on('connection', (ws) => {
                     if (sockets) for (let s of sockets) if (s.readyState === WebSocket.OPEN) sendStrictFrame(s, { type: 'NEW_MESSAGE', data: relayRecord });
                 }
             }
-        } catch (e) { }
+        } catch (e) { console.warn('[SERVER] [ERR]', e && e.message ? e.message : e); }
     });
 
     ws.on('close', () => {
@@ -665,7 +620,7 @@ module.exports = {
                     frame.writeUint32LE(payloadBytes.length, 0);
                     payloadBytes.copy(frame, 4);
                     ws.send(frame);
-                } catch (e) { }
+                } catch (e) { console.warn('[SERVER] [ERR]', e && e.message ? e.message : e); }
             }
         });
     }

@@ -10,10 +10,15 @@
   "scripts": {
     "start": "node omega.js start",
     "build": "node omega.js build",
-    "keygen": "node omega.js keygen"
+    "keygen": "node omega.js keygen",
+    "test": "node --test tests/*.test.js",
+    "check": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process');function walk(d){return fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')?[path.join(d,e.name)]:[]);}for(const f of ['omega.js',...walk('src'),...walk('tests')]){cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});}console.log('SYNTAX_OK');\""
   },
   "dependencies": {
     "express": "^5.2.1",
     "ws": "^8.20.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

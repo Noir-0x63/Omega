@@ -1,3 +1,6 @@
+const { bufferToBase64, base64ToBuffer: base64ToUint8 } = require('./shared/encoding');
+const { deriveKey: deriveKeyShared, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
+
 let localKey = null;
 let adminPublicKey = null;
 let attestSignKey = null;
@@ -10,45 +13,15 @@ let receiveCounter = 0;
 const fileChunkCounters = {};
 
 function secureBufferToBase64(buffer) {
-    let binary = '';
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
+    return bufferToBase64(buffer);
 }
 
 function base64ToBuffer(b64) {
-    const bin = atob(b64);
-    const buf = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-    return buf.buffer;
+    return base64ToUint8(b64).buffer;
 }
 
-async function deriveKey(token, salt, ecdhSecret) {
-    const enc = new TextEncoder();
-    const tokenBuf = enc.encode(token);
-    const saltBuf = enc.encode(salt);
-
-    const pbkdfBase = await crypto.subtle.importKey('raw', tokenBuf, 'PBKDF2', false, ['deriveBits']);
-    const pbkdfBits = await crypto.subtle.deriveBits(
-        { name: 'PBKDF2', salt: saltBuf, iterations: 600000, hash: 'SHA-256' },
-        pbkdfBase,
-        256
-    );
-
-    const hkdfSalt = ecdhSecret ? new Uint8Array(ecdhSecret) : new Uint8Array(32);
-    const hkdfBase = await crypto.subtle.importKey('raw', pbkdfBits, 'HKDF', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
-        {
-            name: 'HKDF',
-            salt: hkdfSalt,
-            info: new TextEncoder().encode('omega-v1-msg-key'),
-            hash: 'SHA-256'
-        },
-        hkdfBase,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-    );
+function deriveKey(token, salt, ecdhSecret) {
+    return deriveKeyShared(crypto.subtle, token, salt, ecdhSecret);
 }
 
 async function generateAttestKeyPair() {
@@ -59,43 +32,16 @@ async function generateAttestKeyPair() {
     );
 }
 
-async function aesGcmEncrypt(key, plaintext) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
-    const result = new Uint8Array(12 + ciphertext.byteLength);
-    result.set(iv, 0); result.set(new Uint8Array(ciphertext), 12);
-    return result;
+function aesGcmEncrypt(key, plaintext, additionalData) {
+    return encryptAesGcmWithIv(crypto, plaintext, key, additionalData);
 }
 
-async function aesGcmDecrypt(key, encryptedData, additionalData) {
-    const iv = encryptedData.slice(0, 12);
-    const ciphertext = encryptedData.slice(12);
-    const params = additionalData ? { name: 'AES-GCM', iv, additionalData } : { name: 'AES-GCM', iv };
-    return new Uint8Array(await crypto.subtle.decrypt(params, key, ciphertext));
+function aesGcmDecrypt(key, encryptedData, additionalData) {
+    return decryptAesGcmWithIv(crypto.subtle, key, encryptedData, additionalData);
 }
 
-async function solvePoW(challenge, difficulty) {
-    let nonce = 0;
-    const enc = new TextEncoder();
-    while (true) {
-        const candidate = nonce.toString(16) + challenge;
-        const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(candidate));
-        const hash = new Uint8Array(hashBuf);
-        let zeroBits = 0;
-        let solved = false;
-        for (const byte of hash) {
-            if (byte === 0) { zeroBits += 8; }
-            else {
-                let b = byte;
-                while ((b & 0x80) === 0) { zeroBits++; b <<= 1; }
-                break;
-            }
-            if (zeroBits >= difficulty) { solved = true; break; }
-        }
-        if (solved) return nonce.toString(16);
-        nonce++;
-        if (nonce % 2000 === 0) await new Promise(r => setTimeout(r, 0));
-    }
+function solvePoW(challenge, difficulty) {
+    return solvePoWShared(crypto.subtle, challenge, difficulty);
 }
 
 self.onmessage = async (e) => {
