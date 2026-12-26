@@ -1,5 +1,5 @@
 const { bufferToBase64, base64ToBuffer, hexToBuffer } = require('./shared/encoding');
-const { deriveKey: deriveKeyShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
+const { deriveKey: deriveKeyShared, solvePoW: solvePoWShared, encryptAesGcmWithIv, decryptAesGcmWithIv } = require('./shared/crypto');
 const { encodeStrictFrameString, decodeStrictFrame } = require('./shared/framing');
 
 let ws = null;
@@ -139,28 +139,8 @@ function updateFileUploadButtonState() {
     zipBtn.disabled = !(isConnected && selectedSessionId && users[selectedSessionId] && users[selectedSessionId].symmetricKey);
 }
 
-async function solvePoW(challenge, difficulty) {
-    let nonce = 0;
-    const enc = new TextEncoder();
-    while (true) {
-        const candidate = nonce.toString(16) + challenge;
-        const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(candidate));
-        const hash = new Uint8Array(hashBuf);
-        let zeroBits = 0;
-        let solved = false;
-        for (const byte of hash) {
-            if (byte === 0) { zeroBits += 8; }
-            else {
-                let b = byte;
-                while ((b & 0x80) === 0) { zeroBits++; b <<= 1; }
-                break;
-            }
-            if (zeroBits >= difficulty) { solved = true; break; }
-        }
-        if (solved) return nonce.toString(16);
-        nonce++;
-        if (nonce % 2000 === 0) await new Promise(r => setTimeout(r, 0));
-    }
+function solvePoW(challenge, difficulty) {
+    return solvePoWShared(crypto.subtle, challenge, difficulty);
 }
 
 document.getElementById('admin-login-form').addEventListener('submit', async (e) => {
