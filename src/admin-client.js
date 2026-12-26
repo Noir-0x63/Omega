@@ -244,7 +244,6 @@ function connectAdmin() {
                         if (!ecdhSecret || ecdhSecret.length < 32) {
                             return;
                         }
-                        delete sessionECDHSecrets[sessId];
 
                         const expectedClientFp = sessionEcdhPubHex[sessId]
                             ? bufferToBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionEcdhPubHex[sessId])))
@@ -259,12 +258,14 @@ function connectAdmin() {
                         const bindingKey = sessId + ':' + clientFp + ':' + adminFp;
                         if (users[sessId] && users[sessId].clientEcdhFp && users[sessId].clientEcdhFp !== clientFp) return;
                         if (users[sessId] && users[sessId].bindingKey === bindingKey) return;
+                        delete sessionECDHSecrets[sessId];
+                        const derivedKeys = await deriveKeys(initData.token, initData.sessionId || sessId, ecdhSecret);
                         users[sessId] = {
                             bindingKey,
                             clientEcdhFp: clientFp,
                             username: initData.username,
 
-                            keys: await deriveKeys(initData.token, initData.sessionId || sessId, ecdhSecret),
+                            keys: derivedKeys,
                             receiveCounter: 0,
                             sendCounter: 0,
                             lastInitTs: initData.ts
