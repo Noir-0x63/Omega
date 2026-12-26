@@ -138,9 +138,10 @@ async function decryptAesGcm(buf, key) {
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, c));
 }
 
-async function encryptAesGcm(buf, key) {
+async function encryptAesGcm(buf, key, additionalData) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, buf);
+    const params = additionalData ? { name: 'AES-GCM', iv, additionalData } : { name: 'AES-GCM', iv };
+    const c = await crypto.subtle.encrypt(params, key, buf);
     const r = new Uint8Array(iv.length + c.byteLength);
     r.set(iv, 0); r.set(new Uint8Array(c), iv.length);
     return r;
@@ -542,7 +543,8 @@ async function sendFileToUser(file, targetSession, symmetricKey) {
         }
         const offset = i * CHUNK_SIZE;
         const chunk = new Uint8Array(arrayBuffer, offset, Math.min(CHUNK_SIZE, totalBytes - offset));
-        const encrypted = await encryptAesGcm(chunk, symmetricKey);
+        const aad = new TextEncoder().encode(`${transferId}:${i}:${totalChunks}:${safeName}`);
+        const encrypted = await encryptAesGcm(chunk, symmetricKey, aad);
         const chunkRes = sendStrictFrame({ type: 'FILE_CHUNK', transferId, targetSession, filename: safeName, chunkIndex: i, totalChunks, encData: bufferToBase64(encrypted) });
         if (!chunkRes.ok) {
             messages.push({ from: 'SYSTEM', to: targetSession, text: `TRANSFER ABORTED (${chunkRes.reason}) AT CHUNK ${i + 1}/${totalChunks}: ${safeName}` });

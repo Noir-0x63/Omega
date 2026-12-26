@@ -67,10 +67,11 @@ async function aesGcmEncrypt(key, plaintext) {
     return result;
 }
 
-async function aesGcmDecrypt(key, encryptedData) {
+async function aesGcmDecrypt(key, encryptedData, additionalData) {
     const iv = encryptedData.slice(0, 12);
     const ciphertext = encryptedData.slice(12);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext));
+    const params = additionalData ? { name: 'AES-GCM', iv, additionalData } : { name: 'AES-GCM', iv };
+    return new Uint8Array(await crypto.subtle.decrypt(params, key, ciphertext));
 }
 
 async function solvePoW(challenge, difficulty) {
@@ -177,7 +178,8 @@ self.onmessage = async (e) => {
             self.postMessage({ type: 'ENCRYPT_VAULT_RESULT', payload: secureBufferToBase64(encData), msgId: d.msgId });
 
         } else if (d.type === 'DECRYPT_MSG') {
-            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
+            const aad = new TextEncoder().encode(`${d.transferId || ''}:${d.chunkIndex}:${d.totalChunks}:${d.filename || ''}`);
+            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload), aad);
             const decodedObj = JSON.parse(new TextDecoder().decode(decBuf));
             decBuf.fill(0);
             if (decodedObj.c <= receiveCounter) throw new Error('REPLAY');
@@ -191,7 +193,8 @@ self.onmessage = async (e) => {
                 self.postMessage({ type: 'ERROR', error: 'CHUNK_REPLAY', transferId: d.transferId, filename: d.filename });
                 return;
             }
-            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload));
+            const aad = new TextEncoder().encode(`${d.transferId || ''}:${d.chunkIndex}:${d.totalChunks}:${d.filename || ''}`);
+            const decBuf = await aesGcmDecrypt(localKey, new Uint8Array(d.payload), aad);
             fileChunkCounters[transferKey] = d.chunkIndex;
             if (typeof d.totalChunks === 'number' && d.chunkIndex >= d.totalChunks - 1) {
                 delete fileChunkCounters[transferKey];

@@ -106,19 +106,20 @@ async function testWorkerTransferIdAndCleanup() {
     const aesKey = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     vm.runInContext(`localKey = aesKey; initResolver();`, Object.assign(sandbox, { aesKey }));
 
-    async function makeChunkPayload(buf) {
+    async function makeChunkPayload(buf, transferId, chunkIndex, totalChunks, filename) {
         const iv = crypto.randomBytes(12);
-        const ct = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, buf));
+        const additionalData = new TextEncoder().encode(`${transferId}:${chunkIndex}:${totalChunks}:${filename}`);
+        const ct = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, aesKey, buf));
         return Array.from(Buffer.concat([iv, Buffer.from(ct)]));
     }
 
     const t1 = crypto.randomBytes(16).toString('hex');
-    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('AAA')) } });
-    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('BBB')) } });
+    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('AAA'), t1, 0, 2, 'report.zip') } });
+    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t1, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('BBB'), t1, 1, 2, 'report.zip') } });
 
     const t2 = crypto.randomBytes(16).toString('hex');
-    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('CCC')) } });
-    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('DDD')) } });
+    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 0, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('CCC'), t2, 0, 2, 'report.zip') } });
+    await sandbox.self.onmessage({ data: { type: 'DECRYPT_FILE_CHUNK', transferId: t2, filename: 'report.zip', chunkIndex: 1, totalChunks: 2, payload: await makeChunkPayload(Buffer.from('DDD'), t2, 1, 2, 'report.zip') } });
 
     const results = posted.filter(m => m.type === 'DECRYPT_FILE_CHUNK_RESULT');
     assert.strictEqual(results.length, 4, 'All 4 chunks across both transfers of report.zip must succeed');
