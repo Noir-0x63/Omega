@@ -409,6 +409,16 @@ async function connect() {
     };
 }
 
+function startClientConnection() {
+    const connBtn = document.getElementById('connect-btn');
+    const confirmBtn = document.getElementById('confirm-token-btn');
+    const statusText = document.getElementById('connection-status');
+    if (connBtn) connBtn.disabled = true;
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (statusText) statusText.textContent = 'CONNECTING... WAITING FOR OPERATOR E2EE HANDSHAKE...';
+    connect();
+}
+
 function handleClientLoginSubmit(e) {
     if (e) e.preventDefault();
     username = document.getElementById('username').value.trim();
@@ -419,15 +429,26 @@ function handleClientLoginSubmit(e) {
         document.getElementById('token-input').value = userToken;
         const display = document.getElementById('token-display');
         const val = document.getElementById('token-value');
-        if (display && val) { val.textContent = userToken; display.style.display = 'block'; }
+        const connBtn = document.getElementById('connect-btn');
+        const statusText = document.getElementById('connection-status');
+        if (connBtn) connBtn.disabled = true;
+        if (statusText) statusText.textContent = 'SAVE THIS TOKEN — CONFIRM TO ENTER';
+        if (display && val) {
+            val.textContent = userToken;
+            display.style.display = 'block';
+            return;
+        }
     } else { userToken = tokenInput; }
 
-    const connBtn = document.getElementById('connect-btn');
-    const statusText = document.getElementById('connection-status');
-    if (connBtn) connBtn.disabled = true;
-    if (statusText) statusText.textContent = 'CONNECTING... WAITING FOR OPERATOR E2EE HANDSHAKE...';
+    startClientConnection();
+}
 
-    connect();
+const confirmTokenBtnEl = document.getElementById('confirm-token-btn');
+if (confirmTokenBtnEl) {
+    confirmTokenBtnEl.addEventListener('click', () => {
+        if (!username || !userToken) return;
+        startClientConnection();
+    });
 }
 
 function handleClientSendSubmit(e) {
