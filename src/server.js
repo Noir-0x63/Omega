@@ -20,8 +20,13 @@ const ADMIN_RATE_LIMIT = 600;
 const HANDSHAKE_TIMEOUT = 8000;
 const MAX_CONN_PER_ID = 2;
 const MAX_TOTAL_CONN = Number(process.env.OMEGA_MAX_TOTAL_CONN) || 500;
+const MAX_UNINIT_CONN = Number(process.env.OMEGA_MAX_UNINIT_CONN) || 64;
 const ADMIN_RESERVED_SLOTS = 2;
 const SESSION_MAX_AGE = 3600000;
+const INIT_WINDOW_MS = Number(process.env.OMEGA_INIT_WINDOW_MS) || 30000;
+const ECDH_GLOBAL_LIMIT = Number(process.env.OMEGA_ECDH_GLOBAL_LIMIT) || 30;
+let ecdhGlobalCount = 0;
+let ecdhGlobalWindowStart = Date.now();
 
 let HMAC_SECRET = null;
 let SERVER_NONCE = null;
@@ -239,6 +244,17 @@ server.on('upgrade', (request, socket, head) => {
         socket.destroy();
         return;
     }
+    if (!isAdminUpgrade) {
+        let uninitCount = 0;
+        for (const c of wss.clients) {
+            if (c !== adminSocket && !c.initData) uninitCount++;
+        }
+        if (uninitCount >= MAX_UNINIT_CONN) {
+            socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+    }
     if (!RELAY_ENABLED) {
         socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
         socket.destroy();
@@ -345,6 +361,14 @@ wss.on('connection', (ws) => {
                     }
                 } else {
                     if (ws.ecdhRegistered) return ws.close(1008, 'DUPLICATE_ECDH');
+                    const nowMs = Date.now();
+                    if (nowMs - ecdhGlobalWindowStart > 10000) {
+                        ecdhGlobalCount = 0;
+                        ecdhGlobalWindowStart = nowMs;
+                    }
+                    if (++ecdhGlobalCount > ECDH_GLOBAL_LIMIT) {
+                        return ws.close(1008, 'ECDH_RATE_LIMIT');
+                    }
                     ws.ecdhRegistered = true;
 
                     const fp = crypto.createHash('sha256').update(data.publicKey).digest('hex');
@@ -352,6 +376,11 @@ wss.on('connection', (ws) => {
                     if (prior && prior !== fp) return ws.close(1008, 'SESSION_KEY_MISMATCH');
                     sessionEcdhFp.set(ws.sessionId, fp);
                     clearPhaseTimer(ws, 'ecdhWindow');
+                    setPhaseTimer(ws, 'initWindow', () => {
+                        if (ws.state === SOCKET_STATE.WAIT_ROLE && !ws.initData) {
+                            ws.close(1008, 'NO_INIT');
+                        }
+                    }, INIT_WINDOW_MS);
                     ws.ecdhPublicKey = data.publicKey;
                     if (adminSocket && adminSocket.readyState === WebSocket.OPEN) {
                         sendStrictFrame(adminSocket, {

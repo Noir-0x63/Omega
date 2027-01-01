@@ -336,13 +336,79 @@ async function testServerHttpCspAndTransferIdEnforcement() {
     }
 }
 
+async function testOm01InitWindowAndOm02EcdhRateLimit() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-om0102-'));
+    const { publicKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+    fs.writeFileSync(path.join(tmpDir, 'master_public.pem'), publicKey);
+    fs.writeFileSync(path.join(tmpDir, 'server_secrets.json'), JSON.stringify({
+        adminSecret: crypto.randomBytes(32).toString('hex'),
+        serverNonce: crypto.randomBytes(32).toString('hex')
+    }));
+    const port = 35100 + Math.floor(Math.random() * 500);
+    const srv = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
+        env: { ...process.env, PORT: String(port), OMEGA_DATA_DIR: tmpDir, OMEGA_INIT_WINDOW_MS: '400', OMEGA_ECDH_GLOBAL_LIMIT: '3' },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const sendFrame = (ws, obj) => {
+        const b = Buffer.from(JSON.stringify(obj), 'utf8');
+        const f = Buffer.alloc(4096);
+        f.writeUInt32LE(b.length, 0);
+        b.copy(f, 4);
+        ws.send(f);
+    };
+    try {
+        await new Promise((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('server start timeout')), 5000);
+            srv.stdout.on('data', (d) => { if (d.toString().includes('OMEGA Secure Relay started')) { clearTimeout(t); resolve(); } });
+            srv.on('exit', (c) => { clearTimeout(t); reject(new Error('server exited ' + c)); });
+        });
+
+        // OM-01: HANDSHAKE + ECDH_EXCHANGE without INIT must close with 1008 NO_INIT
+        const om01Close = await new Promise((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+            const t = setTimeout(() => reject(new Error('OM-01 timeout')), 3000);
+            ws.on('open', () => {
+                sendFrame(ws, { type: 'HANDSHAKE', sessionId: crypto.randomBytes(16).toString('hex') });
+            });
+            ws.once('message', () => {
+                sendFrame(ws, { type: 'ECDH_EXCHANGE', publicKey: crypto.randomBytes(32).toString('hex') });
+            });
+            ws.on('close', (code, reason) => { clearTimeout(t); resolve({ code, reason: reason.toString() }); });
+        });
+        assert.strictEqual(om01Close.code, 1008);
+        assert.strictEqual(om01Close.reason, 'NO_INIT', `OM-01: expected NO_INIT, got ${om01Close.reason}`);
+
+        // OM-02: Flooding ECDH_EXCHANGE across fresh sessionIds must trigger 1008 ECDH_RATE_LIMIT
+        let gotRateLimit = false;
+        for (let i = 0; i < 4; i++) {
+            const res = await new Promise((resolve) => {
+                const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+                ws.on('open', () => sendFrame(ws, { type: 'HANDSHAKE', sessionId: crypto.randomBytes(16).toString('hex') }));
+                ws.once('message', () => sendFrame(ws, { type: 'ECDH_EXCHANGE', publicKey: crypto.randomBytes(32).toString('hex') }));
+                ws.on('close', (code, reason) => resolve({ code, reason: reason.toString() }));
+            });
+            if (res.code === 1008 && res.reason === 'ECDH_RATE_LIMIT') { gotRateLimit = true; break; }
+        }
+        assert.strictEqual(gotRateLimit, true, 'OM-02: ECDH_EXCHANGE flood must hit 1008 ECDH_RATE_LIMIT');
+        console.log('[PASS] E2E-5: OM-01 (NO_INIT timeout) and OM-02 (ECDH_RATE_LIMIT) verified');
+    } finally {
+        srv.kill('SIGTERM');
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+}
+
 (async () => {
     try {
         await testRealAdminToRealWorkerE2EEAndReplay();
         await testRealFileTransferAndAadTampering();
         await testAdminEcdhNonExtractable();
         await testServerHttpCspAndTransferIdEnforcement();
-        console.log('ALL ADVERSARIAL E2E TESTS PASSED (4/4).');
+        await testOm01InitWindowAndOm02EcdhRateLimit();
+        console.log('ALL ADVERSARIAL E2E TESTS PASSED (5/5).');
     } catch (err) {
         console.error('ADVERSARIAL E2E TEST FAILED:', err);
         process.exit(1);
